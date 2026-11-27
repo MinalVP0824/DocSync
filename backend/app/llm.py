@@ -9,18 +9,22 @@ import json
 import re
 import time
 
-from openai import OpenAI, RateLimitError, APIConnectionError
+from openai import OpenAI, RateLimitError, APIConnectionError, BadRequestError
 
 from app import config
 
 # Running totals, so we can show usage stats in the UI later
-stats = {"calls": 0, "seconds": 0.0}
+stats = {"calls": 0, "seconds": 0.0, "json_fallbacks": 0, "json_repairs": 0}
 
 # Clients are created once and reused
 _clients = {}
 
 # Matches hidden "thinking" blocks some reasoning models put in their reply
 THINK_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+# Common JSON mistakes made by models
+INVALID_ESCAPE = re.compile(r'\\(?!["\\/bfnrtu])')    # e.g. "curl ... \ " line continuations
+TRAILING_COMMA = re.compile(r",\s*([}\]])")            # e.g. [1, 2, ]
 
 
 def get_client(provider: str) -> OpenAI:
@@ -124,17 +128,33 @@ def chat(
     raise RuntimeError(f"LLM call failed after {retries} attempts ({provider} / {model})")
 
 
+def repair_json(text: str) -> str:
+    """Fix the most common JSON mistakes models make."""
+    text = INVALID_ESCAPE.sub(r"\\\\", text)     # lone backslash -> escaped backslash
+    text = TRAILING_COMMA.sub(r"\1", text)       # remove trailing commas
+    return text
+
+
 def parse_json(text: str) -> dict:
-    """Turn a model reply into a dict, even if it has extra text or ```json fences."""
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        match = re.search(r"\{.*\}", text, re.DOTALL)
-        if match:
-            try:
-                return json.loads(match.group(0))
-            except json.JSONDecodeError:
-                pass
+    """Turn a model reply into a dict, even if it has extra text, code fences,
+    line breaks inside strings, stray backslashes or trailing commas."""
+    candidates = [text]
+    match = re.search(r"\{.*\}", text, re.DOTALL)        # the outermost {...}
+    if match:
+        candidates.append(match.group(0))
+
+    for candidate in candidates:
+        # strict=False allows real line breaks inside strings
+        try:
+            return json.loads(candidate, strict=False)
+        except json.JSONDecodeError:
+            pass
+        try:
+            result = json.loads(repair_json(candidate), strict=False)
+            stats["json_repairs"] += 1
+            return result
+        except json.JSONDecodeError:
+            pass
     raise ValueError(f"Model did not return valid JSON:\n{text[:500]}")
 
 
@@ -145,10 +165,29 @@ def chat_json(
     provider: str | None = None,
     **kwargs,
 ) -> dict:
-    """Like chat(), but returns a Python dict. The prompt should describe the JSON keys you want."""
+    """Like chat(), but returns a Python dict. The prompt should describe the JSON keys you want.
+
+    First tries the provider's strict JSON mode. If the provider rejects the output
+    (Groq: 'Failed to generate JSON'), retries once in normal mode and parses the
+    reply ourselves with parse_json(), which repairs common mistakes.
+    """
     system = system + " Always reply with valid JSON only, no extra text."
-    text = chat(prompt, system=system, tier=tier, provider=provider, json_mode=True, **kwargs)
-    return parse_json(text)
+    try:
+        text = chat(prompt, system=system, tier=tier, provider=provider,
+                    json_mode=True, **kwargs)
+        return parse_json(text)
+    except (BadRequestError, ValueError) as e:
+        stats["json_fallbacks"] += 1
+        print(f"[llm] JSON mode failed ({str(e)[:60]}...) - retrying in normal mode")
+        retry_prompt = (
+            prompt
+            + "\n\nIMPORTANT: reply with ONE valid JSON object only. Escape any double quotes "
+              "inside string values (use \\\" ), keep each string on one line, and do not add "
+              "any text before or after the JSON."
+        )
+        text = chat(retry_prompt, system=system, tier=tier, provider=provider,
+                    json_mode=False, **kwargs)
+        return parse_json(text)
 
 
 def embed(texts: str | list[str]) -> list[list[float]]:

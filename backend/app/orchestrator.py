@@ -1,5 +1,5 @@
 """
-DocSync - Step 10/11: LangGraph orchestrator.
+DocSync - LangGraph orchestrator.
 Wires every agent into one graph with shared state:
 
   scan -> parse -> summarize -> index -> hierarchy -> planner -> dispatch
@@ -12,7 +12,7 @@ from typing import Annotated, TypedDict
 from langgraph.graph import StateGraph, START, END
 
 from app import (config, scanner, code_parser, summarizer, code_index,
-                 hierarchy, planner, readme_writer, architecture_writer)
+                 hierarchy, planner, readme_writer, architecture_writer, api_writer)
 
 # ---------- progress reporting (the web app will replace this hook later) ----------
 _progress_hook = print
@@ -150,9 +150,18 @@ def node_architecture(state: DocState) -> dict:
 
 
 def node_api_reference(state: DocState) -> dict:
-    # Placeholder - the real API docs agent arrives in Step 12
-    return {"docs": {"api_reference": {"status": "pending", "path": None}},
-            "logs": emit("API docs writer: not built yet (Step 12) - skipped")}
+    try:
+        result = api_writer.write_api_docs(
+            Path(state["repo_path"]), state["scan"], state["parsed"], state["hierarchy"],
+            state["summaries"], focus=plan_focus(state, "api_reference"), on_progress=log,
+        )
+        return {"docs": {"api_reference": {"status": "done", "path": result["path"]}},
+                "logs": emit(f"API docs writer: done ({result['mode']} mode, "
+                             f"{result['count']} entries)")}
+    except Exception as e:
+        message = f"API docs writer failed: {str(e)[:120]}"
+        return {"docs": {"api_reference": {"status": "failed", "path": None}},
+                "logs": emit(message), "errors": [message]}
 
 
 # ---------- the graph ----------
