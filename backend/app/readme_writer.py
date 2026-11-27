@@ -1,11 +1,12 @@
 """
-DocSync - Step 8: README writer.
+DocSync - Step 8 (+12b): README writer.
 
 Hybrid approach:
   - FACT sections (structure, API routes, dependencies, env variables) are built
     directly from parser data, so they are always accurate.
   - PROSE sections (intro, features, install/usage steps) are written by the SMART
     model, grounded in the project overview and real setup files.
+The README is written LAST, so it links to the other documents that were produced.
 """
 import hashlib
 import json
@@ -17,6 +18,14 @@ from app import config, llm
 
 PROMPT_VERSION = "v1"
 FENCE = "`" * 3            # markdown code fence (built this way so it copies safely)
+
+# Other documents the README can link to: doc type -> (title, file name, description)
+DOC_LINKS = {
+    "architecture": ("Architecture", "ARCHITECTURE.md",
+                     "Layers, module dependencies, data-flow diagrams and design decisions"),
+    "api_reference": ("API Reference", "API.md",
+                      "Every endpoint or public function with parameters and examples"),
+}
 
 # Environment variables read by the code
 PY_ENV_RE = re.compile(
@@ -179,10 +188,12 @@ def structure_md(hier: dict) -> str:
     return f"{FENCE}text\n" + "\n".join(lines) + f"\n{FENCE}"
 
 
-def assemble_markdown(overview: dict, prose: dict, hier: dict,
-                      parsed: dict, setup: dict, commit: str) -> str:
+def assemble_markdown(overview: dict, prose: dict, hier: dict, parsed: dict,
+                      setup: dict, commit: str, related_docs: list[str]) -> str:
     md = []
-    has_routes = bool(parsed["routes"])
+    related = [d for d in related_docs if d in DOC_LINKS]
+    has_api_doc = "api_reference" in related
+    show_routes_table = bool(parsed["routes"]) and not has_api_doc
 
     # Title + intro
     md.append(f"# {overview['project_name']}\n")
@@ -193,7 +204,9 @@ def assemble_markdown(overview: dict, prose: dict, hier: dict,
 
     # Table of contents
     toc = ["Features", "Tech Stack", "Project Structure", "Getting Started", "How It Works"]
-    if has_routes:
+    if related:
+        toc.append("Documentation")
+    if show_routes_table:
         toc.append("API Reference")
     toc.append("Dependencies")
     md.append("## Table of Contents\n")
@@ -256,8 +269,18 @@ def assemble_markdown(overview: dict, prose: dict, hier: dict,
         md.append(f"{n}. {step}")
     md.append("")
 
-    # API routes (facts)
-    if has_routes:
+    # Links to the other generated documents
+    if related:
+        md.append("## Documentation\n")
+        md.append("| Document | What's inside |")
+        md.append("|---|---|")
+        for doc_type in related:
+            title, filename, description = DOC_LINKS[doc_type]
+            md.append(f"| [{title}]({filename}) | {description} |")
+        md.append("")
+
+    # API routes (facts) - only when there is no separate API.md
+    if show_routes_table:
         md.append("## API Reference\n")
         md.append("| Method | Path | Handler | File |")
         md.append("|---|---|---|---|")
@@ -295,7 +318,7 @@ def make_hash(*parts) -> str:
 
 # ---------- the agent ----------
 def write_readme(repo_path: Path, scan: dict, parsed: dict, hier: dict,
-                 on_progress=print) -> dict:
+                 related_docs: list[str] | None = None, on_progress=print) -> dict:
     repo_name = scan["repo_name"]
     model = llm.get_model(config.LLM_PROVIDER, "smart")
     overview = hier["overview"]
@@ -317,7 +340,10 @@ def write_readme(repo_path: Path, scan: dict, parsed: dict, hier: dict,
         cache_file.write_text(json.dumps({"hash": key, "prose": prose}, indent=2), encoding="utf-8")
         on_progress("README writer: prose done")
 
-    markdown = assemble_markdown(overview, prose, hier, parsed, setup, scan["commit"])
+    related = related_docs or []
+    markdown = assemble_markdown(overview, prose, hier, parsed, setup, scan["commit"], related)
+    if related:
+        on_progress(f"README writer: linking to {', '.join(related)}")
 
     docs_dir = config.OUTPUT_DIR / repo_name / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)

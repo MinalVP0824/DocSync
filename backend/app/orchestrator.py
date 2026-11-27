@@ -129,8 +129,12 @@ def route_next(state: DocState) -> str:
 
 
 def node_readme(state: DocState) -> dict:
+    # Only link to documents that were actually produced
+    finished = [doc_type for doc_type, info in state.get("docs", {}).items()
+                if info.get("status") == "done"]
     result = readme_writer.write_readme(Path(state["repo_path"]), state["scan"],
-                                        state["parsed"], state["hierarchy"], on_progress=log)
+                                        state["parsed"], state["hierarchy"],
+                                        related_docs=finished, on_progress=log)
     return {"docs": {"readme": {"status": "done", "path": result["path"]}},
             "logs": emit("README writer: done")}
 
