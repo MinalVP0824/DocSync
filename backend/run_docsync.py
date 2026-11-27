@@ -1,13 +1,14 @@
 """
-DocSync - Milestone 1: generate a README for any GitHub repo with one command.
+DocSync - run the full agent graph for a GitHub repo.
 Usage:  python run_docsync.py <github-url> [--limit N]
 """
 import argparse
 import time
 
 from rich import print
+from rich.table import Table
 
-from app import scanner, code_parser, summarizer, hierarchy, readme_writer, llm
+from app import orchestrator, llm
 
 
 def main():
@@ -18,27 +19,37 @@ def main():
     args = ap.parse_args()
     start = time.time()
 
-    print("\n[bold cyan]1/5 Cloning & scanning[/bold cyan]")
-    repo_path = scanner.clone_repo(args.url)
-    scan = scanner.scan_repo(repo_path)
-    scanner.save_scan(scan)
-    print(f"   {scan['code_files']} code files, main language: {scan['main_language']}")
+    print(f"\n[bold cyan]DocSync[/bold cyan] - {args.url}\n")
+    state = orchestrator.run(args.url, limit=args.limit)
 
-    print("\n[bold cyan]2/5 Parsing code[/bold cyan]")
-    parsed = code_parser.parse_repo(repo_path, scan)
-    code_parser.save_parsed(parsed)
-    print(f"   {parsed['totals']}")
+    # The planner's decisions
+    plan = state["plan"]
+    table = Table(title="Documentation plan", show_lines=True)
+    table.add_column("Document", style="cyan")
+    table.add_column("Include")
+    table.add_column("Priority")
+    table.add_column("Decided by", style="magenta")
+    table.add_column("Reason")
+    table.add_column("Focus")
+    for d in plan["docs"]:
+        table.add_row(d["type"], "[green]yes[/green]" if d["include"] else "[red]no[/red]",
+                      str(d["priority"]), d["decided_by"], d["reason"], d["focus"])
+    print(table)
+    print(f"[bold]Strategy:[/bold] {plan['strategy']}")
+    print(f"[bold]Order:[/bold] {' -> '.join(plan['queue'])}")
 
-    print("\n[bold cyan]3/5 Summarising files[/bold cyan]")
-    summaries = summarizer.summarize_repo(repo_path, scan, parsed, limit=args.limit)
+    # What got produced
+    print("\n[bold]Documents:[/bold]")
+    for doc_type, info in state["docs"].items():
+        print(f"  {doc_type}: {info['status']}  {info['path'] or ''}")
 
-    print("\n[bold cyan]4/5 Building module + project summaries[/bold cyan]")
-    hier = hierarchy.build_hierarchy(repo_path, scan, parsed, summaries)
+    if state["errors"]:
+        print("\n[yellow]Warnings:[/yellow]")
+        for e in state["errors"]:
+            print(f"  - {e}")
 
-    print("\n[bold cyan]5/5 Writing README[/bold cyan]")
-    result = readme_writer.write_readme(repo_path, scan, parsed, hier)
-
-    print(f"\n[bold green]Done![/bold green] README saved to:\n   {result['path']}")
+    diagram = orchestrator.save_graph_diagram()
+    print(f"\nAgent graph diagram saved to: {diagram}")
     print(f"Time: {time.time() - start:.1f}s | LLM stats: {llm.stats}")
 
 
