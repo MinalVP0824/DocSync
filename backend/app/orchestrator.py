@@ -1,5 +1,5 @@
 """
-DocSync - Step 10: LangGraph orchestrator.
+DocSync - Step 10/11: LangGraph orchestrator.
 Wires every agent into one graph with shared state:
 
   scan -> parse -> summarize -> index -> hierarchy -> planner -> dispatch
@@ -12,7 +12,7 @@ from typing import Annotated, TypedDict
 from langgraph.graph import StateGraph, START, END
 
 from app import (config, scanner, code_parser, summarizer, code_index,
-                 hierarchy, planner, readme_writer)
+                 hierarchy, planner, readme_writer, architecture_writer)
 
 # ---------- progress reporting (the web app will replace this hook later) ----------
 _progress_hook = print
@@ -54,6 +54,14 @@ class DocState(TypedDict, total=False):
     docs: Annotated[dict, merge_dicts]          # each writer adds its own entry
     logs: Annotated[list, operator.add]         # every node appends messages
     errors: Annotated[list, operator.add]
+
+
+def plan_focus(state: DocState, doc_type: str) -> str:
+    """The planner's 'focus' note for one document type."""
+    for d in state.get("plan", {}).get("docs", []):
+        if d["type"] == doc_type:
+            return d.get("focus", "")
+    return ""
 
 
 # ---------- nodes (each one is an agent / step) ----------
@@ -128,9 +136,17 @@ def node_readme(state: DocState) -> dict:
 
 
 def node_architecture(state: DocState) -> dict:
-    # Placeholder - the real Architecture agent arrives in Step 11
-    return {"docs": {"architecture": {"status": "pending", "path": None}},
-            "logs": emit("Architecture writer: not built yet (Step 11) - skipped")}
+    try:
+        result = architecture_writer.write_architecture(
+            Path(state["repo_path"]), state["scan"], state["parsed"], state["hierarchy"],
+            state["summaries"], focus=plan_focus(state, "architecture"), on_progress=log,
+        )
+        return {"docs": {"architecture": {"status": "done", "path": result["path"]}},
+                "logs": emit("Architecture writer: done")}
+    except Exception as e:
+        message = f"Architecture writer failed: {str(e)[:120]}"
+        return {"docs": {"architecture": {"status": "failed", "path": None}},
+                "logs": emit(message), "errors": [message]}
 
 
 def node_api_reference(state: DocState) -> dict:
