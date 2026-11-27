@@ -1,0 +1,9 @@
+openai
+python-dotenv
+gitpython
+chromadb
+langgraph
+fastapi
+uvicorn[standard]
+sqlmodel
+rich

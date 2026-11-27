@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+backend/venv/
+
+# Secrets - never upload
+backend/.env
+
+# Generated data (cloned repos, cache, outputs)
+backend/data/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+
+# Editor
+.vscode/
