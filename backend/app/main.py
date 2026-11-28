@@ -1,19 +1,54 @@
 """
-DocSync - Step 15: web API (FastAPI).
+DocSync - Steps 15-16: web API (FastAPI) + live run logs over WebSocket.
 
 Start the server (from the backend folder, venv active):
     uvicorn app.main:app --reload --reload-dir app --port 8000
 Interactive API docs:
     http://localhost:8000/docs
+Live logs of a run:
+    ws://localhost:8000/ws/runs/{run_id}
 """
+import asyncio
 import json
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from app import config, db, jobs, llm
+
+POLL_SECONDS = 0.5                 # how often the WebSocket checks for new log lines
+FINISHED = {"done", "failed"}
+
+# Which agent wrote a log line (by its prefix) - used for coloured badges in the UI
+AGENT_PREFIXES = [
+    ("Scanner", "scanner"),
+    ("Parser", "parser"),
+    ("Summarizer", "summarizer"),
+    ("Code index", "indexer"),
+    ("Hierarchy", "hierarchy"),
+    ("Project overview", "hierarchy"),
+    ("Planner", "planner"),
+    ("Dispatch", "dispatch"),
+    ("Architecture writer", "architecture"),
+    ("API docs writer", "api_writer"),
+    ("API writer", "api_writer"),
+    ("README writer", "readme"),
+    ("Verifier", "verifier"),
+    ("API fixer", "fixer"),
+    ("Fixer round", "fixer"),
+    ("Run ", "system"),
+    ("Saved new document", "system"),
+]
+
+
+def agent_of(message: str, previous: str | None) -> str:
+    """Agent name for a log line. Lines like '[12/53] ...' belong to the previous agent."""
+    for prefix, agent in AGENT_PREFIXES:
+        if message.startswith(prefix):
+            return agent
+    return previous or "system"
 
 
 # ---------- startup ----------
@@ -28,7 +63,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title=f"{config.APP_NAME} API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title=f"{config.APP_NAME} API", version="0.2.0", lifespan=lifespan)
 
 # Allow the React dev server (Vite, Step 17) to call this API from the browser
 app.add_middleware(
@@ -97,7 +132,7 @@ def doc_to_dict(doc: db.DocVersion, with_content: bool = True) -> dict:
     return data
 
 
-# ---------- endpoints ----------
+# ---------- REST endpoints ----------
 @app.get("/api/health")
 def health():
     provider = config.LLM_PROVIDER
@@ -139,8 +174,13 @@ def get_run_logs(run_id: int, after: int = 0):
     """Log lines of a run. Pass ?after=<last id you have> to get only new lines."""
     if db.get_run(run_id) is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    return [{"id": line.id, "time": iso(line.created_at), "message": line.message}
-            for line in db.get_logs(run_id, after_id=after)]
+    agent = None
+    lines = []
+    for line in db.get_logs(run_id, after_id=after):
+        agent = agent_of(line.message, agent)
+        lines.append({"id": line.id, "time": iso(line.created_at),
+                      "agent": agent, "message": line.message})
+    return lines
 
 
 @app.get("/api/repos")
@@ -189,3 +229,57 @@ def get_doc_version(version_id: int):
     if doc is None:
         raise HTTPException(status_code=404, detail="Document version not found")
     return doc_to_dict(doc)
+
+
+# ---------- live logs (WebSocket) ----------
+@app.websocket("/ws/runs/{run_id}")
+async def run_stream(websocket: WebSocket, run_id: int):
+    """Streams a run to the browser:
+       hello -> (log | status)* -> end.  Reconnecting replays the full log first."""
+    await websocket.accept()
+
+    run = await asyncio.to_thread(db.get_run, run_id)
+    if run is None:
+        await websocket.send_json({"type": "error", "message": "Run not found"})
+        await websocket.close()
+        return
+
+    await websocket.send_json({"type": "hello", "run": run_to_dict(run)})
+    last_id = 0
+    agent = None
+    last_state = None
+
+    async def send_new_lines():
+        nonlocal last_id, agent
+        lines = await asyncio.to_thread(db.get_logs, run_id, last_id)
+        for line in lines:
+            agent = agent_of(line.message, agent)
+            await websocket.send_json({
+                "type": "log",
+                "id": line.id,
+                "time": iso(line.created_at),
+                "agent": agent,
+                "message": line.message,
+            })
+            last_id = line.id
+
+    try:
+        while True:
+            await send_new_lines()
+
+            run = await asyncio.to_thread(db.get_run, run_id)
+            state = (run.status, jobs.queue_position(run_id))
+            if state != last_state:                       # status or queue position changed
+                await websocket.send_json({"type": "status", "run": run_to_dict(run)})
+                last_state = state
+
+            if run.status in FINISHED:
+                await send_new_lines()                    # lines written after the status change
+                await websocket.send_json({"type": "end", "run": run_to_dict(run, full=True)})
+                await websocket.close()
+                return
+
+            await asyncio.sleep(POLL_SECONDS)
+
+    except WebSocketDisconnect:
+        return                                            # browser closed the page - that's fine
