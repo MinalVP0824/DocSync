@@ -1,0 +1,45 @@
+// Every call to the DocSync backend lives here.
+// URLs are relative ("/api/...") - Vite's proxy forwards them to FastAPI on :8000.
+
+async function request(path, options = {}) {
+  const response = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    // empty or non-JSON body
+  }
+
+  if (!response.ok) {
+    // FastAPI puts error messages in "detail"
+    const detail = data && data.detail ? data.detail : `${response.status} ${response.statusText}`;
+    throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+  }
+  return data;
+}
+
+export const api = {
+  health: () => request("/api/health"),
+  listRepos: () => request("/api/repos"),
+  getRepo: (repoId) => request(`/api/repos/${repoId}`),
+  getRepoDocs: (repoId) => request(`/api/repos/${repoId}/docs`),
+  getDocHistory: (repoId, docType) => request(`/api/repos/${repoId}/docs/${docType}/history`),
+  getDocVersion: (versionId) => request(`/api/docs/${versionId}`),
+  startRun: (url, limit) =>
+    request("/api/runs", {
+      method: "POST",
+      body: JSON.stringify({ url, limit: limit || null }),
+    }),
+  getRun: (runId) => request(`/api/runs/${runId}`),
+  getRunLogs: (runId, after = 0) => request(`/api/runs/${runId}/logs?after=${after}`),
+};
+
+// WebSocket address for live run logs (also goes through the Vite proxy)
+export function runSocketUrl(runId) {
+  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${protocol}://${window.location.host}/ws/runs/${runId}`;
+}
