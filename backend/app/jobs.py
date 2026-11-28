@@ -1,0 +1,93 @@
+"""
+DocSync - Step 15: background job queue.
+
+POST /api/runs puts a run in the queue and returns immediately.
+A single worker thread executes runs one at a time:
+  - keeps the Groq free-tier rate limits happy
+  - keeps the agents' progress messages from mixing between runs
+"""
+import queue
+import re
+import threading
+
+from sqlmodel import select, col
+
+from app import db, scanner, service
+
+_queue: "queue.Queue[tuple[int, str, int | None]]" = queue.Queue()
+_waiting: list[int] = []          # run ids waiting, in order
+_lock = threading.Lock()
+_worker: threading.Thread | None = None
+
+GITHUB_URL_RE = re.compile(
+    r"^(?:https?://)?(?:www\.)?github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$"
+)
+
+
+def normalize_url(url: str) -> str:
+    """'github.com/Owner/Repo.git/' -> 'https://github.com/Owner/Repo'"""
+    match = GITHUB_URL_RE.match(url.strip())
+    if not match:
+        raise ValueError("Please enter a GitHub repository URL like https://github.com/owner/repo")
+    return f"https://github.com/{match.group(1)}/{match.group(2)}"
+
+
+def submit(url: str, limit: int | None = None, trigger: str = "manual") -> db.Run:
+    """Create a queued run for this repo and hand it to the worker. Returns the run."""
+    url = normalize_url(url)
+    db.init_db()
+    user = db.get_or_create_user()
+    repo = db.get_or_create_repo(url, scanner.repo_name_from_url(url), owner_id=user.id)
+    run = db.create_run(repo.id, trigger=trigger)
+    db.add_log(run.id, f"Run {run.id} queued for {url}")
+
+    with _lock:
+        _waiting.append(run.id)
+    _queue.put((run.id, url, limit))
+    return run
+
+
+def queue_position(run_id: int) -> int:
+    """1 = next in line, 0 = not waiting (running or finished)."""
+    with _lock:
+        return _waiting.index(run_id) + 1 if run_id in _waiting else 0
+
+
+def queue_length() -> int:
+    with _lock:
+        return len(_waiting)
+
+
+def _work():
+    while True:
+        run_id, url, limit = _queue.get()
+        with _lock:
+            if run_id in _waiting:
+                _waiting.remove(run_id)
+        try:
+            service.generate_docs(url, limit=limit, run_id=run_id, echo=True)
+        except Exception as e:                       # service already records failures;
+            db.update_run(run_id, status="failed",   # this is a last safety net
+                          error=str(e)[:2000], finished_at=db.now())
+        finally:
+            _queue.task_done()
+
+
+def start_worker():
+    global _worker
+    if _worker is None or not _worker.is_alive():
+        _worker = threading.Thread(target=_work, daemon=True, name="docsync-worker")
+        _worker.start()
+
+
+def fail_stale_runs() -> int:
+    """Runs left 'queued'/'running' by a previous server process can never finish."""
+    with db.get_session() as s:
+        stale = s.exec(select(db.Run).where(col(db.Run.status).in_(["queued", "running"]))).all()
+        for run in stale:
+            run.status = "failed"
+            run.error = "The server restarted before this run finished."
+            run.finished_at = db.now()
+            s.add(run)
+        s.commit()
+        return len(stale)
