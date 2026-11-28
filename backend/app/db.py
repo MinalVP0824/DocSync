@@ -1,0 +1,238 @@
+"""
+DocSync - Step 14: database (SQLite via SQLModel).
+
+Tables:
+  User        - who uses DocSync (GitHub login arrives in Step 20; for now a 'local' user)
+  Repo        - a GitHub repository DocSync documents
+  Run         - one execution of the agent pipeline for a repo
+  RunLog      - every progress message of a run (shown live in the web UI)
+  DocVersion  - the content of each generated document; a new row only when it changes
+"""
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+from sqlmodel import SQLModel, Field, Session, create_engine, select
+
+from app import config
+
+DB_PATH = config.DATA_DIR / "docsync.db"
+engine = create_engine(
+    f"sqlite:///{DB_PATH}",
+    connect_args={"check_same_thread": False},   # allow use from web-server threads
+)
+
+DOC_FILES = {                                     # which documents are stored
+    "readme": "README.md",
+    "architecture": "ARCHITECTURE.md",
+    "api_reference": "API.md",
+    "verification": "VERIFICATION.md",
+}
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ---------- tables ----------
+class User(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    login: str = Field(index=True, unique=True)
+    name: str = ""
+    avatar_url: str = ""
+    access_token: str = ""            # GitHub token (Step 20) - never sent to the browser
+    created_at: datetime = Field(default_factory=now)
+
+
+class Repo(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    url: str = Field(index=True, unique=True)
+    name: str = Field(index=True)     # owner__repo
+    owner_id: Optional[int] = Field(default=None, foreign_key="user.id")
+    last_commit: str = ""
+    watch: bool = False               # auto-update docs on new commits (Step 21)
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
+
+
+class Run(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    repo_id: int = Field(foreign_key="repo.id", index=True)
+    status: str = "queued"            # queued | running | done | failed
+    trigger: str = "manual"           # manual | commit (Step 21)
+    commit: str = ""
+    score: Optional[int] = None       # verifier score (%)
+    llm_calls: int = 0
+    plan_json: str = "{}"
+    verification_json: str = "{}"
+    error: str = ""
+    created_at: datetime = Field(default_factory=now)
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+
+
+class RunLog(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    run_id: int = Field(foreign_key="run.id", index=True)
+    created_at: datetime = Field(default_factory=now)
+    message: str
+
+
+class DocVersion(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    repo_id: int = Field(foreign_key="repo.id", index=True)
+    run_id: int = Field(foreign_key="run.id", index=True)
+    doc_type: str = Field(index=True)  # readme | architecture | api_reference | verification
+    commit: str = ""
+    content: str
+    created_at: datetime = Field(default_factory=now)
+
+
+# ---------- setup ----------
+def init_db():
+    """Create the tables if they don't exist yet."""
+    SQLModel.metadata.create_all(engine)
+
+
+def get_session() -> Session:
+    # expire_on_commit=False: objects stay readable after the session closes
+    return Session(engine, expire_on_commit=False)
+
+
+# ---------- users + repos ----------
+def get_or_create_user(login: str = "local", name: str = "Local user") -> User:
+    with get_session() as s:
+        user = s.exec(select(User).where(User.login == login)).first()
+        if user is None:
+            user = User(login=login, name=name)
+            s.add(user)
+            s.commit()
+            s.refresh(user)
+        return user
+
+
+def get_or_create_repo(url: str, name: str, owner_id: int | None = None) -> Repo:
+    with get_session() as s:
+        repo = s.exec(select(Repo).where(Repo.url == url)).first()
+        if repo is None:
+            repo = Repo(url=url, name=name, owner_id=owner_id)
+            s.add(repo)
+            s.commit()
+            s.refresh(repo)
+        return repo
+
+
+def update_repo(repo_id: int, **fields) -> Repo:
+    with get_session() as s:
+        repo = s.get(Repo, repo_id)
+        for key, value in fields.items():
+            setattr(repo, key, value)
+        s.add(repo)
+        s.commit()
+        s.refresh(repo)
+        return repo
+
+
+def get_repo(repo_id: int) -> Repo | None:
+    with get_session() as s:
+        return s.get(Repo, repo_id)
+
+
+def list_repos() -> list[Repo]:
+    with get_session() as s:
+        return list(s.exec(select(Repo).order_by(Repo.updated_at.desc())))
+
+
+# ---------- runs + logs ----------
+def create_run(repo_id: int, trigger: str = "manual") -> Run:
+    with get_session() as s:
+        run = Run(repo_id=repo_id, trigger=trigger)
+        s.add(run)
+        s.commit()
+        s.refresh(run)
+        return run
+
+
+def update_run(run_id: int, **fields) -> Run:
+    with get_session() as s:
+        run = s.get(Run, run_id)
+        for key, value in fields.items():
+            setattr(run, key, value)
+        s.add(run)
+        s.commit()
+        s.refresh(run)
+        return run
+
+
+def get_run(run_id: int) -> Run | None:
+    with get_session() as s:
+        return s.get(Run, run_id)
+
+
+def list_runs(repo_id: int, limit: int = 20) -> list[Run]:
+    with get_session() as s:
+        query = select(Run).where(Run.repo_id == repo_id).order_by(Run.id.desc()).limit(limit)
+        return list(s.exec(query))
+
+
+def add_log(run_id: int, message: str):
+    with get_session() as s:
+        s.add(RunLog(run_id=run_id, message=message))
+        s.commit()
+
+
+def get_logs(run_id: int, after_id: int = 0) -> list[RunLog]:
+    """Log lines of a run, optionally only those newer than after_id (for live updates)."""
+    with get_session() as s:
+        query = (select(RunLog)
+                 .where(RunLog.run_id == run_id, RunLog.id > after_id)
+                 .order_by(RunLog.id))
+        return list(s.exec(query))
+
+
+# ---------- documents ----------
+def latest_doc(s: Session, repo_id: int, doc_type: str) -> DocVersion | None:
+    query = (select(DocVersion)
+             .where(DocVersion.repo_id == repo_id, DocVersion.doc_type == doc_type)
+             .order_by(DocVersion.id.desc()))
+    return s.exec(query).first()
+
+
+def save_doc_versions(repo_id: int, run_id: int, commit: str, docs: dict) -> list[str]:
+    """Store each produced document. A new version is saved only if its content changed.
+    Returns the doc types that got a new version."""
+    changed = []
+    with get_session() as s:
+        for doc_type, info in docs.items():
+            path = info.get("path")
+            if doc_type not in DOC_FILES or not path or not Path(path).exists():
+                continue
+            content = Path(path).read_text(encoding="utf-8")
+            previous = latest_doc(s, repo_id, doc_type)
+            if previous and previous.content == content:
+                continue
+            s.add(DocVersion(repo_id=repo_id, run_id=run_id, doc_type=doc_type,
+                             commit=commit, content=content))
+            changed.append(doc_type)
+        s.commit()
+    return changed
+
+
+def latest_docs(repo_id: int) -> dict[str, DocVersion]:
+    """The newest version of every document of a repo."""
+    with get_session() as s:
+        result = {}
+        for doc_type in DOC_FILES:
+            doc = latest_doc(s, repo_id, doc_type)
+            if doc:
+                result[doc_type] = doc
+        return result
+
+
+def doc_history(repo_id: int, doc_type: str) -> list[DocVersion]:
+    """All versions of one document, newest first (for the diff view in Step 22)."""
+    with get_session() as s:
+        query = (select(DocVersion)
+                 .where(DocVersion.repo_id == repo_id, DocVersion.doc_type == doc_type)
+                 .order_by(DocVersion.id.desc()))
+        return list(s.exec(query))
