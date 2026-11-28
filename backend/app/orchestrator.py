@@ -3,7 +3,8 @@ DocSync - LangGraph orchestrator.
 Wires every agent into one graph with shared state:
 
   scan -> parse -> summarize -> index -> hierarchy -> planner -> dispatch
-  dispatch -> (readme | architecture | api_reference) -> dispatch ... -> END
+  dispatch -> (readme | architecture | api_reference) -> dispatch ...
+  dispatch (queue empty) -> verify -> [fix -> verify]* -> END
 """
 import operator
 from pathlib import Path
@@ -11,8 +12,10 @@ from typing import Annotated, TypedDict
 
 from langgraph.graph import StateGraph, START, END
 
-from app import (config, scanner, code_parser, summarizer, code_index,
-                 hierarchy, planner, readme_writer, architecture_writer, api_writer)
+from app import (config, scanner, code_parser, summarizer, code_index, hierarchy, planner,
+                 readme_writer, architecture_writer, api_writer, verifier, api_fixer)
+
+MAX_FIX_ROUNDS = 2
 
 # ---------- progress reporting (the web app will replace this hook later) ----------
 _progress_hook = print
@@ -51,8 +54,11 @@ class DocState(TypedDict, total=False):
     plan: dict
     queue: list
     current_doc: str | None
-    docs: Annotated[dict, merge_dicts]          # each writer adds its own entry
-    logs: Annotated[list, operator.add]         # every node appends messages
+    docs: Annotated[dict, merge_dicts]            # each writer adds its own entry
+    verification: dict                            # latest verifier report
+    fix_round: int
+    verify_history: Annotated[list, operator.add]  # one summary per verify round
+    logs: Annotated[list, operator.add]           # every node appends messages
     errors: Annotated[list, operator.add]
 
 
@@ -118,7 +124,7 @@ def node_plan(state: DocState) -> dict:
 def node_dispatch(state: DocState) -> dict:
     queue = list(state.get("queue", []))
     if not queue:
-        return {"current_doc": None, "logs": emit("Dispatch: all planned documents done")}
+        return {"current_doc": None, "logs": emit("Dispatch: all planned documents written")}
     next_doc = queue.pop(0)
     return {"queue": queue, "current_doc": next_doc,
             "logs": emit(f"Dispatch: next document -> {next_doc}")}
@@ -168,6 +174,48 @@ def node_api_reference(state: DocState) -> dict:
                 "logs": emit(message), "errors": [message]}
 
 
+def node_verify(state: DocState) -> dict:
+    round_no = state.get("fix_round", 0)
+    entries = None
+    if state.get("docs", {}).get("api_reference", {}).get("status") == "done":
+        try:
+            # Apply any saved fixes to API.md first, so we verify the latest version
+            entries = api_fixer.refresh_api_doc(
+                Path(state["repo_path"]), state["scan"], state["parsed"], state["hierarchy"],
+                focus=plan_focus(state, "api_reference"), on_progress=log,
+            )
+        except Exception as e:
+            log(f"API fixer refresh failed: {str(e)[:100]}")
+
+    report = verifier.verify(state["scan"], state["parsed"], state["docs"], entries,
+                             round_no=round_no, on_progress=log)
+    summary = {k: report[k] for k in ("round", "score", "checks", "errors", "warnings", "fixable")}
+    history = state.get("verify_history", []) + [summary]
+    path = verifier.save_report(state["repo_name"], report, history)
+    return {"verification": report, "verify_history": [summary],
+            "docs": {"verification": {"status": "report", "path": str(path)}},
+            "logs": emit(f"Verifier: score {report['score']}% after round {round_no}")}
+
+
+def route_after_verify(state: DocState) -> str:
+    report = state.get("verification", {})
+    if report.get("fixable", 0) > 0 and state.get("fix_round", 0) < MAX_FIX_ROUNDS:
+        return "fix"
+    return "end"
+
+
+def node_fix(state: DocState) -> dict:
+    round_no = state.get("fix_round", 0) + 1
+    result = api_fixer.fix_api(
+        Path(state["repo_path"]), state["scan"], state["parsed"], state["hierarchy"],
+        focus=plan_focus(state, "api_reference"),
+        issues=state["verification"]["issues"], on_progress=log,
+    )
+    return {"fix_round": round_no,
+            "logs": emit(f"Fixer round {round_no}: {result['fixed']} endpoints corrected, "
+                         f"{result['cached']} from cache, {result['failed']} failed")}
+
+
 # ---------- the graph ----------
 _graph = None
 
@@ -188,6 +236,8 @@ def build_graph():
     g.add_node("readme", node_readme)
     g.add_node("architecture", node_architecture)
     g.add_node("api_reference", node_api_reference)
+    g.add_node("verify", node_verify)
+    g.add_node("fix", node_fix)
 
     # Fixed pipeline
     g.add_edge(START, "scan")
@@ -198,15 +248,19 @@ def build_graph():
     g.add_edge("hierarchy", "planner")
     g.add_edge("planner", "dispatch")
 
-    # Dynamic part: dispatch decides where to go next
+    # Dynamic part: dispatch decides which writer runs next
     g.add_conditional_edges("dispatch", route_next, {
         "readme": "readme",
         "architecture": "architecture",
         "api_reference": "api_reference",
-        "done": END,
+        "done": "verify",
     })
     for writer in ("readme", "architecture", "api_reference"):
         g.add_edge(writer, "dispatch")
+
+    # Verify -> fix -> verify loop (max MAX_FIX_ROUNDS)
+    g.add_conditional_edges("verify", route_after_verify, {"fix": "fix", "end": END})
+    g.add_edge("fix", "verify")
 
     _graph = g.compile()
     return _graph
@@ -214,8 +268,9 @@ def build_graph():
 
 def run(url: str, limit: int | None = None) -> dict:
     """Run the whole agent graph for one repo and return the final state."""
-    initial = {"url": url, "limit": limit, "docs": {}, "logs": [], "errors": []}
-    return build_graph().invoke(initial, config={"recursion_limit": 60})
+    initial = {"url": url, "limit": limit, "docs": {}, "fix_round": 0,
+               "verify_history": [], "logs": [], "errors": []}
+    return build_graph().invoke(initial, config={"recursion_limit": 80})
 
 
 def save_graph_diagram() -> Path:

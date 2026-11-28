@@ -43,6 +43,28 @@ def main():
     for doc_type, info in state["docs"].items():
         print(f"  {doc_type}: {info['status']}  {info['path'] or ''}")
 
+    # Verification rounds
+    history = state.get("verify_history", [])
+    if history:
+        vt = Table(title="Verification (verify -> fix loop)")
+        vt.add_column("Round")
+        vt.add_column("Score")
+        vt.add_column("Checks")
+        vt.add_column("Errors")
+        vt.add_column("Fixable")
+        for h in history:
+            vt.add_row(str(h["round"]), f"{h['score']}%", str(h["checks"]),
+                       str(h["errors"]), str(h["fixable"]))
+        print(vt)
+
+        remaining = state["verification"]["issues"]
+        if remaining:
+            print("[bold]Remaining issues:[/bold]")
+            for i in remaining[:10]:
+                print(f"  [{i['severity']}] {i['doc']} {i['where']}: {i['detail']}")
+            if len(remaining) > 10:
+                print(f"  ...and {len(remaining) - 10} more (see VERIFICATION.md)")
+
     if state["errors"]:
         print("\n[yellow]Warnings:[/yellow]")
         for e in state["errors"]:
