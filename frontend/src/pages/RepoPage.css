@@ -1,0 +1,95 @@
+/* Repo page - docs viewer (layout A: tabs + document + outline).
+   Uses the theme variables defined in styles.css. */
+
+.repo-sub { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--text-dim); }
+
+/* Tabs */
+.repo-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 4px 0 20px; overflow-x: auto; }
+.repo-tab {
+  background: none; border: none; border-bottom: 1px solid transparent; margin-bottom: -1px;
+  color: var(--text-dim); font-family: var(--font-body); font-size: 14px; font-weight: 500;
+  padding: 10px 14px; cursor: pointer; white-space: nowrap; transition: color 0.15s;
+}
+.repo-tab:hover { color: var(--text); }
+.repo-tab.active { color: #fff; border-bottom-color: #fff; }
+
+/* Document + outline */
+.doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 22px; align-items: start; }
+.doc-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+.doc-meta { font-family: var(--mono); font-size: 11px; color: var(--g-500); }
+.doc-buttons { display: flex; gap: 8px; }
+.btn-small { padding: 7px 12px; font-size: 12px; }
+.doc-card { padding: 34px 38px; }
+
+.toc { position: sticky; top: 100px; max-height: calc(100vh - 130px); overflow-y: auto; padding: 2px 0; }
+.toc-title { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--g-500); margin: 0 0 10px 12px; }
+.toc a {
+  display: block; font-size: 13px; line-height: 1.4; color: var(--text-dim);
+  padding: 5px 0 5px 12px; border-left: 1px solid var(--line); transition: color 0.15s, border-color 0.15s;
+}
+.toc a.level-3 { padding-left: 24px; font-size: 12px; }
+.toc a:hover { color: var(--text); }
+.toc a.active { color: #fff; border-left-color: #fff; }
+.toc::-webkit-scrollbar { width: 6px; }
+.toc::-webkit-scrollbar-thumb { background: #2a2a2a; border-radius: 6px; }
+
+/* ---------- rendered markdown ---------- */
+.markdown { font-size: 15px; line-height: 1.75; color: #cfcfcf; }
+.markdown > *:first-child { margin-top: 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 {
+  font-family: var(--font-display); font-weight: 300; letter-spacing: -0.02em; color: #f2f2f2;
+  scroll-margin-top: 100px;
+}
+.markdown h1 { font-size: 30px; margin: 0 0 16px; }
+.markdown h2 { font-size: 21px; margin: 40px 0 14px; padding-top: 26px; border-top: 1px solid var(--line); }
+.markdown h3 { font-size: 16px; margin: 30px 0 10px; }
+.markdown h4 { font-family: var(--font-body); font-weight: 700; font-size: 15px; letter-spacing: 0; margin: 22px 0 8px; }
+.markdown p { margin: 0 0 14px; }
+.markdown strong { color: #f2f2f2; font-weight: 700; }
+.markdown a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.3); text-underline-offset: 3px; }
+.markdown a:hover { text-decoration-color: #fff; }
+.markdown ul, .markdown ol { padding-left: 22px; margin: 0 0 16px; }
+.markdown li { margin: 4px 0; }
+.markdown li::marker { color: var(--g-500); }
+.markdown hr { border: none; border-top: 1px solid var(--line); margin: 30px 0; }
+.markdown blockquote {
+  margin: 0 0 18px; padding: 10px 16px; color: #bdbdbd;
+  border-left: 2px solid #fff; background: rgba(255, 255, 255, 0.04); border-radius: 0 8px 8px 0;
+}
+.markdown blockquote p { margin: 0; }
+
+/* inline code */
+.markdown code {
+  font-family: var(--mono); font-size: 12.5px; color: #f0f0f0;
+  background: rgba(255, 255, 255, 0.07); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px;
+}
+/* code blocks */
+.code-block {
+  background: #080808; border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; margin: 12px 0 18px; overflow-x: auto;
+}
+.code-block code { background: none; border: none; padding: 0; font-size: 12.5px; line-height: 1.6; color: #d6d6d6; }
+
+/* tables */
+.table-wrap { overflow-x: auto; margin: 12px 0 20px; border: 1px solid var(--line); border-radius: 10px; }
+.markdown table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+.markdown th {
+  text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); background: rgba(255, 255, 255, 0.02);
+  font-family: var(--mono); font-size: 11px; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; color: var(--g-500);
+}
+.markdown td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.markdown tr:last-child td { border-bottom: none; }
+
+/* mermaid diagrams */
+.mermaid-box {
+  background: rgba(255, 255, 255, 0.02); border: 1px solid var(--line); border-radius: 10px;
+  padding: 18px; margin: 12px 0 20px; overflow-x: auto; text-align: center;
+}
+.mermaid-box svg { max-width: 100%; height: auto; }
+.mermaid-loading { font-family: var(--mono); font-size: 12px; color: var(--g-500); }
+
+@media (max-width: 960px) {
+  .doc-layout { grid-template-columns: 1fr; }
+  .toc { display: none; }
+  .doc-card { padding: 22px; }
+}
