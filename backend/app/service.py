@@ -1,5 +1,5 @@
 """
-DocSync - Step 14: service layer.
+DocSync - Step 14: service layer (+ Step 19b: stopping runs).
 ONE function that both the terminal and the web app use:
 run the agent graph for a repo AND record everything in the database
 (run status, every log line, the plan, the verification score, document versions).
@@ -7,13 +7,14 @@ run the agent graph for a repo AND record everything in the database
 import json
 import traceback
 
-from app import db, llm, orchestrator, scanner
+from app import cancellation, db, llm, orchestrator, scanner
 
 
 def generate_docs(url: str, limit: int | None = None, trigger: str = "manual",
                   run_id: int | None = None, echo: bool = True) -> int:
     """Run DocSync for a repo URL. Returns the run id. Never raises for pipeline errors -
-    a failed run is recorded with status 'failed' and its error message."""
+    a failed run is recorded with status 'failed' and its error message,
+    a stopped run with status 'cancelled'."""
     db.init_db()
     user = db.get_or_create_user()
     repo = db.get_or_create_repo(url, scanner.repo_name_from_url(url), owner_id=user.id)
@@ -22,16 +23,22 @@ def generate_docs(url: str, limit: int | None = None, trigger: str = "manual",
         run_id = db.create_run(repo.id, trigger=trigger).id
     db.update_run(run_id, status="running", started_at=db.now())
 
+    checking = True                          # while True, every log line checks for Stop
+
     def record(message: str):
         db.add_log(run_id, message)          # every agent message goes to the database
         if echo:
             print(message)
+        if checking:
+            cancellation.check(run_id)       # Stop pressed? -> raises RunCancelled
 
     orchestrator.set_progress_hook(record)
     calls_before = llm.stats["calls"]
 
     try:
+        cancellation.check(run_id)           # stopped before it even started
         state = orchestrator.run(url, limit=limit)
+        checking = False                     # pipeline finished - too late to stop, save results
         commit = state["scan"]["commit"]
 
         changed = db.save_doc_versions(repo.id, run_id, commit, state["docs"])
@@ -55,7 +62,18 @@ def generate_docs(url: str, limit: int | None = None, trigger: str = "manual",
         db.update_repo(repo.id, last_commit=commit, updated_at=db.now())
         record(f"Run {run_id} finished - score {verification.get('score')}%")
 
+    except cancellation.RunCancelled:
+        checking = False
+        record(f"Run {run_id} stopped by user - documents from earlier runs are unchanged")
+        db.update_run(
+            run_id,
+            status="cancelled",
+            finished_at=db.now(),
+            llm_calls=llm.stats["calls"] - calls_before,
+        )
+
     except Exception as e:
+        checking = False                     # so this message can't raise RunCancelled again
         record(f"Run {run_id} FAILED: {str(e)[:200]}")
         db.update_run(
             run_id,
@@ -66,6 +84,7 @@ def generate_docs(url: str, limit: int | None = None, trigger: str = "manual",
         )
 
     finally:
+        cancellation.clear(run_id)
         orchestrator.set_progress_hook(print)   # back to normal printing
 
     return run_id

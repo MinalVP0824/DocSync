@@ -1,5 +1,6 @@
 """
 DocSync - Steps 15-16: web API (FastAPI) + live run logs over WebSocket.
+Step 19b: POST /api/runs/{run_id}/cancel stops a run.
 
 Start the server (from the backend folder, venv active):
     uvicorn app.main:app --reload --reload-dir app --port 8000
@@ -19,7 +20,7 @@ from pydantic import BaseModel
 from app import config, db, jobs, llm
 
 POLL_SECONDS = 0.5                 # how often the WebSocket checks for new log lines
-FINISHED = {"done", "failed"}
+FINISHED = {"done", "failed", "cancelled"}
 
 # Which agent wrote a log line (by its prefix) - used for coloured badges in the UI
 AGENT_PREFIXES = [
@@ -63,7 +64,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title=f"{config.APP_NAME} API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title=f"{config.APP_NAME} API", version="0.3.0", lifespan=lifespan)
 
 # Allow the React dev server (Vite, Step 17) to call this API from the browser
 app.add_middleware(
@@ -167,6 +168,17 @@ def get_run(run_id: int):
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found")
     return run_to_dict(run, full=True)
+
+
+@app.post("/api/runs/{run_id}/cancel")
+def stop_run(run_id: int):
+    """Stop a run. A waiting run is cancelled at once; a running one stops after its
+    current step. 'cancel' in the reply is 'cancelled', 'stopping' or the old status."""
+    try:
+        result = jobs.cancel_run(run_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Run not found")
+    return {**run_to_dict(db.get_run(run_id)), "cancel": result}
 
 
 @app.get("/api/runs/{run_id}/logs")

@@ -1,0 +1,7 @@
+/* "Stopped" status: a hollow grey dot, no pulse (Step 19b) */
+.status-cancelled { color: var(--text-dim); }
+.status-cancelled .status-dot {
+  background: transparent;
+  border: 1px solid var(--g-500);
+  animation: none;
+}

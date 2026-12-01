@@ -1,10 +1,11 @@
 """
-DocSync - Step 15: background job queue.
+DocSync - Step 15: background job queue (+ Step 19b: stopping runs).
 
 POST /api/runs puts a run in the queue and returns immediately.
 A single worker thread executes runs one at a time:
   - keeps the Groq free-tier rate limits happy
   - keeps the agents' progress messages from mixing between runs
+POST /api/runs/{id}/cancel stops a run (cancel_run below).
 """
 import queue
 import re
@@ -12,7 +13,7 @@ import threading
 
 from sqlmodel import select, col
 
-from app import db, scanner, service
+from app import cancellation, db, scanner, service
 
 _queue: "queue.Queue[tuple[int, str, int | None]]" = queue.Queue()
 _waiting: list[int] = []          # run ids waiting, in order
@@ -47,6 +48,33 @@ def submit(url: str, limit: int | None = None, trigger: str = "manual") -> db.Ru
     return run
 
 
+def cancel_run(run_id: int) -> str:
+    """Stop a run. Returns:
+       'cancelled' - it was waiting in the queue, it is cancelled now
+       'stopping'  - it is running, it stops after the current step
+       otherwise   - the status it already had (done / failed / cancelled)"""
+    run = db.get_run(run_id)
+    if run is None:
+        raise LookupError("Run not found")
+    if run.status not in ("queued", "running"):
+        return run.status
+
+    cancellation.request(run_id)          # flag first - the worker and the pipeline check it
+
+    with _lock:
+        was_waiting = run_id in _waiting
+        if was_waiting:
+            _waiting.remove(run_id)
+
+    if was_waiting:
+        db.update_run(run_id, status="cancelled", finished_at=db.now())
+        db.add_log(run_id, f"Run {run_id} cancelled before it started")
+        return "cancelled"
+
+    db.add_log(run_id, f"Run {run_id} stop requested - stopping after the current step...")
+    return "stopping"
+
+
 def queue_position(run_id: int) -> int:
     """1 = next in line, 0 = not waiting (running or finished)."""
     with _lock:
@@ -61,15 +89,20 @@ def queue_length() -> int:
 def _work():
     while True:
         run_id, url, limit = _queue.get()
-        with _lock:
-            if run_id in _waiting:
-                _waiting.remove(run_id)
         try:
+            with _lock:
+                if run_id in _waiting:
+                    _waiting.remove(run_id)
+            if cancellation.is_requested(run_id):    # stopped while it was waiting - skip it
+                continue
             service.generate_docs(url, limit=limit, run_id=run_id, echo=True)
+        except cancellation.RunCancelled:            # service handles this; safety net
+            db.update_run(run_id, status="cancelled", finished_at=db.now())
         except Exception as e:                       # service already records failures;
             db.update_run(run_id, status="failed",   # this is a last safety net
                           error=str(e)[:2000], finished_at=db.now())
         finally:
+            cancellation.clear(run_id)
             _queue.task_done()
 
 

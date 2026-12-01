@@ -1,7 +1,15 @@
-const LABELS = { queued: "Queued", running: "Running", done: "Done", failed: "Failed" };
+import "./StatusBadge.css";
+
+const LABELS = {
+  queued: "Queued",
+  running: "Running",
+  done: "Done",
+  failed: "Failed",
+  cancelled: "Stopped",
+};
 
 // Quiet status: a tiny dot + plain text.
-//   done = filled dot, running = pulsing dot, queued / failed = hollow dot
+//   done = filled dot, running = pulsing dot, queued / failed / stopped = hollow dot
 export default function StatusBadge({ status }) {
   if (!status) return null;
   return (

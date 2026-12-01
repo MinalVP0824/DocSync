@@ -88,8 +88,17 @@ function buildTimeline(lines, run, final) {
     let state = "pending";
     if (status === "done") state = "done";
     else if (i < furthest) state = "done";
-    else if (i === furthest) state = status === "failed" ? "failed" : "active";
-    return { ...stage, state, detail: details[stage.key] || "" };
+    else if (i === furthest) {
+      if (status === "failed") state = "failed";
+      else if (status === "cancelled") state = "stopped";
+      else state = "active";
+    }
+    const detail = details[stage.key] || "";
+    return {
+      ...stage,
+      state,
+      detail: state === "stopped" ? `stopped${detail ? ` at ${detail}` : ""}` : detail,
+    };
   });
 
   // Progress: finished stages + how far the summarizer is (it's the slow one)
@@ -109,6 +118,16 @@ function formatDuration(totalSeconds) {
   return `${minutes}:${seconds}`;
 }
 
+// Ask the backend to stop a run (waiting runs stop at once, running ones after the current step)
+async function requestStop(runId) {
+  const res = await fetch(`/api/runs/${runId}/cancel`, { method: "POST" });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `Could not stop the run (error ${res.status})`);
+  }
+  return res.json();
+}
+
 export default function RunPage() {
   const { runId } = useParams();
   const [run, setRun] = useState(null);         // latest run info (status, queue position...)
@@ -118,6 +137,7 @@ export default function RunPage() {
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now());
   const [stickToBottom, setStickToBottom] = useState(true);
+  const [stopping, setStopping] = useState(false);
   const terminalRef = useRef(null);
 
   // 1. Connect to the live log stream for this run
@@ -128,6 +148,7 @@ export default function RunPage() {
     setFinal(null);
     setLines([]);
     setError("");
+    setStopping(false);
 
     const socket = new WebSocket(runSocketUrl(runId));
 
@@ -184,6 +205,17 @@ export default function RunPage() {
     setStickToBottom(atBottom);
   }
 
+  // 5. Stop button
+  async function stopRun() {
+    setStopping(true);
+    try {
+      await requestStop(run.id);       // the live log shows the rest ("stop requested" -> "stopped")
+    } catch (e) {
+      setError(e.message);
+      setStopping(false);
+    }
+  }
+
   const { stages, progress } = useMemo(() => buildTimeline(lines, run, final), [lines, run, final]);
 
   if (error && !run) return <div className="error-box">{error}</div>;
@@ -194,6 +226,8 @@ export default function RunPage() {
   const elapsed = started ? ((finished ? finished.getTime() : now) - started.getTime()) / 1000 : 0;
   const history = final?.verification?.history || [];
   const queue = final?.plan?.queue || [];
+  const stoppedStage = stages.find((s) => s.state === "stopped");
+  const hasDocs = repo?.docs && Object.keys(repo.docs).length > 0;
 
   return (
     <>
@@ -221,6 +255,11 @@ export default function RunPage() {
         </div>
         <div className="run-actions">
           <span className="elapsed">{formatDuration(elapsed)} elapsed</span>
+          {isActive && (
+            <button className="btn btn-ghost" onClick={stopRun} disabled={stopping}>
+              {stopping ? "Stopping..." : "Stop run"}
+            </button>
+          )}
           <Link to={`/repos/${run.repo_id}`} className="btn btn-ghost">
             Repository
           </Link>
@@ -322,6 +361,27 @@ export default function RunPage() {
             <Link to="/" className="btn btn-ghost">
               New run
             </Link>
+          </div>
+        </div>
+      )}
+
+      {/* Stopped by the user */}
+      {final && final.status === "cancelled" && (
+        <div className="card" style={{ marginTop: 16 }}>
+          <div className="card-title">Run stopped</div>
+          <p className="muted" style={{ margin: "8px 0 16px" }}>
+            {stoppedStage ? `Stopped during ${stoppedStage.label}.` : "Stopped before it started."}{" "}
+            Finished work is cached, and docs from earlier runs are unchanged.
+          </p>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <Link to="/" className="btn">
+              New run
+            </Link>
+            {hasDocs && (
+              <Link to={`/repos/${final.repo_id}`} className="btn btn-ghost">
+                Open documentation
+              </Link>
+            )}
           </div>
         </div>
       )}
