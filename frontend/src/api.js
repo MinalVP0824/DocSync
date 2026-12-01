@@ -36,7 +36,15 @@ export const api = {
     }),
   getRun: (runId) => request(`/api/runs/${runId}`),
   getRunLogs: (runId, after = 0) => request(`/api/runs/${runId}/logs?after=${after}`),
+
+  // GitHub login (Step 20)
+  me: () => request("/api/auth/me"),
+  logout: () => request("/api/auth/logout", { method: "POST" }),
+  githubRepos: () => request("/api/github/repos"),
 };
+
+// Sign-in is a full page visit (the browser goes to GitHub and comes back), not a fetch
+export const GITHUB_LOGIN_URL = "/api/auth/github/login";
 
 // WebSocket address for live run logs (also goes through the Vite proxy)
 export function runSocketUrl(runId) {

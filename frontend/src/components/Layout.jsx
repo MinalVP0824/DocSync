@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link, NavLink, Outlet } from "react-router-dom";
 import { api } from "../api.js";
+import { retryAuthIfOffline } from "../useAuth.js";
+import UserMenu from "./UserMenu.jsx";
 
 // The frame around every page: top bar, page content (<Outlet />), footer.
 // The status dot checks /api/health every 15 seconds:
-//   green = connected (hover to see the model), red + text = backend offline.
+//   white = connected (hover to see the model), red + text = backend offline.
+// On the right: Sign in with GitHub / your avatar (Step 20).
 export default function Layout() {
   const [health, setHealth] = useState(null);
   const [offline, setOffline] = useState(false);
@@ -18,6 +21,7 @@ export default function Layout() {
           if (active) {
             setHealth(h);
             setOffline(false);
+            retryAuthIfOffline();      // backend is back -> find out who is signed in
           }
         })
         .catch(() => active && setOffline(true));
@@ -54,9 +58,12 @@ export default function Layout() {
             Repositories
           </NavLink>
         </nav>
-        <div className="health" title={tooltip}>
-          <span className={`dot ${dotClass}`} />
-          {offline && "Backend offline"}
+        <div className="topbar-right">
+          <div className="health" title={tooltip}>
+            <span className={`dot ${dotClass}`} />
+            {offline && "Backend offline"}
+          </div>
+          <UserMenu />
         </div>
       </header>
 

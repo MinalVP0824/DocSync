@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { api } from "../api.js";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { api, GITHUB_LOGIN_URL } from "../api.js";
+import { useAuth } from "../useAuth.js";
 import StatusBadge from "../components/StatusBadge.jsx";
 import ScoreBadge from "../components/ScoreBadge.jsx";
+import RepoPicker from "../components/RepoPicker.jsx";
 import { timeAgo, shortCommit } from "../utils.js";
 
 const STEPS = [
@@ -14,12 +16,17 @@ const STEPS = [
 
 export default function HomePage() {
   const navigate = useNavigate();
+  const auth = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [url, setUrl] = useState("");
   const [limit, setLimit] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState("");
   const [repos, setRepos] = useState(null);
   const [loadError, setLoadError] = useState("");
+
+  const loginError = searchParams.get("login_error");   // set by the backend if sign-in failed
+  const signedIn = Boolean(auth?.signed_in);
 
   // Load the list of documented repos when the page opens
   useEffect(() => {
@@ -46,8 +53,22 @@ export default function HomePage() {
     }
   }
 
+  let hint = "Public repositories only - GitHub login is not set up";
+  if (signedIn) hint = `Signed in as ${auth.user.login} - private repositories work too`;
+  else if (auth?.configured) hint = null; // shown below with a sign-in link
+
   return (
     <>
+      {loginError && (
+        <div className="error-box" style={{ marginBottom: 16 }}>
+          GitHub sign-in failed: {loginError}{" "}
+          <button className="btn btn-ghost" style={{ marginLeft: 10, padding: "4px 10px" }}
+                  onClick={() => setSearchParams({})}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
       <section className="hero">
         <h1>
           Documentation that
@@ -82,8 +103,18 @@ export default function HomePage() {
           </button>
         </form>
         {formError && <div className="form-error">{formError}</div>}
-        <div className="form-hint">Public repositories for now - GitHub login comes later</div>
+        <div className="form-hint">
+          {hint ?? (
+            <>
+              Public repositories work as is - <a href={GITHUB_LOGIN_URL}>sign in with GitHub</a> for
+              private ones
+            </>
+          )}
+        </div>
       </section>
+
+      {/* Your GitHub repositories (only when signed in) */}
+      {signedIn && <RepoPicker limit={limit} />}
 
       <section className="steps">
         {STEPS.map(([num, title, text]) => (
