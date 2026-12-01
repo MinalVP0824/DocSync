@@ -2,6 +2,7 @@
 DocSync - Steps 15-16: web API (FastAPI) + live run logs over WebSocket.
 Step 19b: POST /api/runs/{run_id}/cancel stops a run.
 Step 20:  GitHub login (routes in auth.py); runs use the signed-in user's token.
+Step 21:  commit watcher - auto-update on/off, "Check now".
 
 Start the server (from the backend folder, venv active):
     uvicorn app.main:app --reload --reload-dir app --port 8000
@@ -18,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from app import auth, config, db, jobs, llm
+from app import auth, config, db, jobs, llm, watcher
 
 POLL_SECONDS = 0.5                 # how often the WebSocket checks for new log lines
 FINISHED = {"done", "failed", "cancelled"}
@@ -61,13 +62,14 @@ async def lifespan(app: FastAPI):
     if stale:
         print(f"[startup] marked {stale} unfinished run(s) from a previous session as failed")
     jobs.start_worker()
+    watcher.start()
     login_state = "on" if auth.configured() else "OFF (add GITHUB_CLIENT_ID/SECRET to .env)"
     print(f"[startup] GitHub login: {login_state}")
     print(f"[startup] {config.APP_NAME} API ready - docs at http://localhost:8000/docs")
     yield
 
 
-app = FastAPI(title=f"{config.APP_NAME} API", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title=f"{config.APP_NAME} API", version="0.5.0", lifespan=lifespan)
 
 # Allow the React dev server (Vite, Step 17) to call this API from the browser
 app.add_middleware(
@@ -151,6 +153,7 @@ def health():
         "smart_model": llm.get_model(provider, "smart"),
         "queue_length": jobs.queue_length(),
         "github_login": auth.configured(),
+        "watcher": {"enabled": watcher.ENABLED, "interval_seconds": watcher.INTERVAL},
     }
 
 
@@ -224,7 +227,31 @@ def get_repo(repo_id: int):
         **repo_to_dict(repo),
         "runs": [run_to_dict(r) for r in db.list_runs(repo_id)],
         "docs": {doc_type: doc_to_dict(d, with_content=False) for doc_type, d in docs.items()},
+        "watch_status": watcher.status_of(repo_id),
     }
+
+
+class WatchRequest(BaseModel):
+    watch: bool
+
+
+@app.post("/api/repos/{repo_id}/watch")
+def set_watch(repo_id: int, body: WatchRequest, request: Request):
+    """Turn auto-update on/off. Turning it on while signed in lets the watcher
+    use your GitHub token (needed for private repos)."""
+    repo = watcher.set_watch(repo_id, body.watch, auth.current_user(request))
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repo not found")
+    return {**repo_to_dict(repo), "watch_status": watcher.status_of(repo_id)}
+
+
+@app.post("/api/repos/{repo_id}/check")
+def check_now(repo_id: int):
+    """'Check now': look for a new commit right away; starts a run if there is one."""
+    try:
+        return watcher.check_repo(repo_id, reason="manual")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Repo not found")
 
 
 @app.get("/api/repos/{repo_id}/docs")

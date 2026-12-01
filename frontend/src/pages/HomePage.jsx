@@ -161,6 +161,12 @@ export default function HomePage() {
                       <span className="mono">{shortCommit(repo.last_commit)}</span>
                     </>
                   )}
+                  {repo.watch && (
+                    <>
+                      <span className="sep">/</span>
+                      <span>watching</span>
+                    </>
+                  )}
                   <span className="sep">/</span>
                   <span>updated {timeAgo(repo.updated_at)}</span>
                 </div>

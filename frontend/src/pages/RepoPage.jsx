@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api.js";
 import StatusBadge from "../components/StatusBadge.jsx";
@@ -22,6 +22,18 @@ const TAB_FILES = {
   verification: "VERIFICATION.md",
 };
 const FILE_TO_TAB = Object.fromEntries(Object.entries(TAB_FILES).map(([tab, file]) => [file, tab]));
+const REFRESH_MS = 20000;   // re-check the repo (watch status, new runs) every 20 s
+
+function formatInterval(seconds) {
+  if (!seconds) return "";
+  return seconds < 120 ? `${seconds}s` : `${Math.round(seconds / 60)} min`;
+}
+
+// "12:done" - changes whenever a new run appears or the latest run changes status
+function latestRunKey(repoData) {
+  const run = repoData?.runs?.[0];
+  return run ? `${run.id}:${run.status}` : "";
+}
 
 export default function RepoPage() {
   const { repoId } = useParams();
@@ -33,6 +45,9 @@ export default function RepoPage() {
   const [starting, setStarting] = useState(false);
   const [activeHeading, setActiveHeading] = useState("");
   const [copied, setCopied] = useState(false);
+  const [watchBusy, setWatchBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const runKeyRef = useRef("");
 
   // Load the repo (runs + doc list) and the full content of every document
   useEffect(() => {
@@ -41,10 +56,28 @@ export default function RepoPage() {
     setError("");
     Promise.all([api.getRepo(repoId), api.getRepoDocs(repoId)])
       .then(([repoData, docsData]) => {
+        runKeyRef.current = latestRunKey(repoData);
         setRepo(repoData);
         setDocs(docsData);
       })
       .catch((e) => setError(e.message));
+  }, [repoId]);
+
+  // Refresh every 20 s: watch status, run list - and the docs when a new run finished
+  useEffect(() => {
+    const timer = setInterval(() => {
+      api
+        .getRepo(repoId)
+        .then((fresh) => {
+          const key = latestRunKey(fresh);
+          const finishedNewRun = key !== runKeyRef.current && fresh.runs?.[0]?.status === "done";
+          runKeyRef.current = key;
+          setRepo(fresh);
+          if (finishedNewRun) api.getRepoDocs(repoId).then(setDocs).catch(() => {});
+        })
+        .catch(() => {});
+    }, REFRESH_MS);
+    return () => clearInterval(timer);
   }, [repoId]);
 
   // Which tab is open (kept in the URL: ?tab=architecture)
@@ -105,6 +138,36 @@ export default function RepoPage() {
     }
   }
 
+  // Auto-update switch (Step 21)
+  async function toggleWatch() {
+    setWatchBusy(true);
+    setError("");
+    try {
+      const updated = await api.setWatch(repo.id, !repo.watch);
+      setRepo((r) => ({ ...r, watch: updated.watch, watch_status: updated.watch_status }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setWatchBusy(false);
+    }
+  }
+
+  // "Check now": look for a new commit right away (starts a run if there is one)
+  async function checkNow() {
+    setChecking(true);
+    setError("");
+    try {
+      await api.checkRepo(repo.id);
+      const fresh = await api.getRepo(repo.id);
+      runKeyRef.current = latestRunKey(fresh);
+      setRepo(fresh);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setChecking(false);
+    }
+  }
+
   async function copyMarkdown() {
     await navigator.clipboard.writeText(doc.content);
     setCopied(true);
@@ -125,6 +188,15 @@ export default function RepoPage() {
   if (!repo || !docs) return <p className="muted">Loading...</p>;
 
   const generatedAt = doc ? parseTime(doc.created_at) : null;
+  const ws = repo.watch_status || {};
+  const showRunLink = ws.run_id && (ws.result === "started" || ws.result === "busy");
+
+  let watchMeta = " / off";
+  if (repo.watch) {
+    watchMeta = ws.enabled
+      ? ` / every ${formatInterval(ws.interval_seconds)}`
+      : " / automatic checks are off in .env";
+  }
 
   return (
     <>
@@ -161,6 +233,39 @@ export default function RepoPage() {
             {starting ? "Starting..." : "Regenerate"}
           </button>
         )}
+      </div>
+
+      {/* Auto-update strip */}
+      <div className="watch-strip">
+        <div className="watch-left">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={repo.watch}
+            aria-label="Auto-update on new commits"
+            className={`switch ${repo.watch ? "on" : ""}`}
+            onClick={toggleWatch}
+            disabled={watchBusy}
+          />
+          <span className="watch-label">Auto-update on new commits</span>
+          <span className="watch-meta">
+            {watchMeta}
+            {ws.checked_at && ` / checked ${timeAgo(ws.checked_at)}`}
+          </span>
+        </div>
+        <div className="watch-right">
+          {ws.message && (
+            <span className={`watch-msg ${ws.result === "error" ? "bad" : ""}`}>{ws.message}</span>
+          )}
+          {showRunLink && (
+            <Link to={`/runs/${ws.run_id}`} className="watch-link">
+              View run
+            </Link>
+          )}
+          <button className="watch-link" onClick={checkNow} disabled={checking}>
+            {checking ? "Checking..." : "Check now"}
+          </button>
+        </div>
       </div>
 
       {error && <div className="error-box" style={{ marginBottom: 16 }}>{error}</div>}
@@ -235,6 +340,7 @@ export default function RepoPage() {
               <tr>
                 <th>Run</th>
                 <th>Status</th>
+                <th>Trigger</th>
                 <th>Score</th>
                 <th>LLM calls</th>
                 <th>Commit</th>
@@ -250,6 +356,7 @@ export default function RepoPage() {
                   <td>
                     <StatusBadge status={run.status} />
                   </td>
+                  <td className="muted">{run.trigger}</td>
                   <td>
                     <ScoreBadge score={run.score} />
                   </td>

@@ -41,6 +41,14 @@ export const api = {
   me: () => request("/api/auth/me"),
   logout: () => request("/api/auth/logout", { method: "POST" }),
   githubRepos: () => request("/api/github/repos"),
+
+  // Commit watcher (Step 21)
+  setWatch: (repoId, watch) =>
+    request(`/api/repos/${repoId}/watch`, {
+      method: "POST",
+      body: JSON.stringify({ watch }),
+    }),
+  checkRepo: (repoId) => request(`/api/repos/${repoId}/check`, { method: "POST" }),
 };
 
 // Sign-in is a full page visit (the browser goes to GitHub and comes back), not a fetch

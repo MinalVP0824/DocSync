@@ -2,7 +2,7 @@
 DocSync - Step 20: talking to GitHub.
   - OAuth: trade the one-time login code for an access token
   - REST API: who is this user, which repositories can they see
-  - git_auth(): lets git clone/pull PRIVATE repos with the user's token,
+  - git_auth() / git_env(): let git reach PRIVATE repos with the user's token,
     without ever putting the token in a URL, a log line or .git/config
 """
 import base64
@@ -14,6 +14,8 @@ import httpx
 API = "https://api.github.com"
 OAUTH_TOKEN_URL = "https://github.com/login/oauth/access_token"
 TIMEOUT = 20
+
+_TOKEN_KEYS = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")
 
 
 class GitHubError(Exception):
@@ -103,24 +105,38 @@ def list_repos(token: str, max_pages: int = 3) -> list[dict]:
     ]
 
 
-@contextmanager
-def git_auth(login: str | None, token: str | None):
-    """Inside this block, git commands to github.com carry the user's token as an
-    HTTP header (set through GIT_CONFIG_* environment variables, git 2.31+).
-    Interactive password prompts are always switched off, so a private repo
-    without sign-in fails quickly instead of opening a login window and hanging."""
-    extra = {
+# ---------- letting git use the token ----------
+def git_settings(login: str | None, token: str | None) -> dict:
+    """Environment variables that make git send the token to github.com as an HTTP header
+    (GIT_CONFIG_* needs git 2.31+). Password prompts are always switched off, so a private
+    repo without sign-in fails quickly instead of opening a login window and hanging."""
+    settings = {
         "GIT_TERMINAL_PROMPT": "0",      # no "Username for github.com:" prompt
         "GCM_INTERACTIVE": "never",      # no Git Credential Manager pop-up (Windows)
     }
     if token:
         basic = base64.b64encode(f"{login or 'docsync'}:{token}".encode()).decode()
-        extra.update({
+        settings.update({
             "GIT_CONFIG_COUNT": "1",
             "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
             "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic}",
         })
+    return settings
 
+
+def git_env(login: str | None, token: str | None) -> dict:
+    """A full environment for ONE git subprocess (used by the watcher).
+    Doesn't touch os.environ, so it's safe while a run is using git in another thread."""
+    env = {k: v for k, v in os.environ.items() if k not in _TOKEN_KEYS}
+    env.update(git_settings(login, token))
+    return env
+
+
+@contextmanager
+def git_auth(login: str | None, token: str | None):
+    """Inside this block, every git command of this process uses the user's token.
+    Used around a whole run (GitPython starts git itself, so we can't pass env per call)."""
+    extra = git_settings(login, token)
     previous = {key: os.environ.get(key) for key in extra}
     os.environ.update(extra)
     try:

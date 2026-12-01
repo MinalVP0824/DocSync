@@ -3,6 +3,38 @@
 
 .repo-sub { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--text-dim); }
 
+/* Auto-update strip (Step 21, option B) */
+.watch-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, 0.015);
+  padding: 10px 14px; margin: -4px 0 18px; font-size: 13px;
+}
+.watch-left, .watch-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.watch-label { color: var(--text); }
+.watch-meta { font-family: var(--mono); font-size: 11px; color: var(--g-500); }
+.watch-msg { font-size: 12.5px; color: var(--text-dim); }
+.watch-msg.bad { color: var(--bad); }
+.watch-link {
+  background: none; border: none; padding: 0; cursor: pointer;
+  font-family: var(--font-body); font-size: 13px; color: #fff;
+  text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.3); text-underline-offset: 3px;
+}
+.watch-link:hover { text-decoration-color: #fff; }
+.watch-link:disabled { color: var(--text-dim); cursor: default; }
+
+.switch {
+  position: relative; flex-shrink: 0; width: 34px; height: 19px; padding: 0; cursor: pointer;
+  border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.25); background: #1a1a1a;
+  transition: background 0.15s, border-color 0.15s;
+}
+.switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%;
+  background: #8a8a8a; transition: transform 0.15s, background 0.15s;
+}
+.switch.on { background: #f2f2f2; border-color: #f2f2f2; }
+.switch.on::after { transform: translateX(15px); background: #050505; }
+.switch:disabled { opacity: 0.6; cursor: default; }
+
 /* Tabs */
 .repo-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 4px 0 20px; overflow-x: auto; }
 .repo-tab {
