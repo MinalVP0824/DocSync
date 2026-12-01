@@ -1,5 +1,6 @@
 """
-DocSync - Step 14: service layer (+ Step 19b: stopping runs).
+DocSync - Step 14: service layer (+ Step 19b: stopping runs,
+Step 20: private repos via the signed-in user's GitHub token).
 ONE function that both the terminal and the web app use:
 run the agent graph for a repo AND record everything in the database
 (run status, every log line, the plan, the verification score, document versions).
@@ -7,11 +8,16 @@ run the agent graph for a repo AND record everything in the database
 import json
 import traceback
 
-from app import cancellation, db, llm, orchestrator, scanner
+from app import cancellation, db, github, llm, orchestrator, scanner
+
+# git error texts that usually mean "this repo is private (or doesn't exist)"
+PRIVATE_HINTS = ("authentication failed", "could not read username",
+                 "terminal prompts disabled", "repository not found", "not found")
 
 
 def generate_docs(url: str, limit: int | None = None, trigger: str = "manual",
-                  run_id: int | None = None, echo: bool = True) -> int:
+                  run_id: int | None = None, echo: bool = True,
+                  github_login: str | None = None, github_token: str | None = None) -> int:
     """Run DocSync for a repo URL. Returns the run id. Never raises for pipeline errors -
     a failed run is recorded with status 'failed' and its error message,
     a stopped run with status 'cancelled'."""
@@ -37,7 +43,11 @@ def generate_docs(url: str, limit: int | None = None, trigger: str = "manual",
 
     try:
         cancellation.check(run_id)           # stopped before it even started
-        state = orchestrator.run(url, limit=limit)
+        if github_token:
+            record(f"Run {run_id} using {github_login}'s GitHub access (private repos allowed)")
+
+        with github.git_auth(github_login, github_token):   # token only while git runs
+            state = orchestrator.run(url, limit=limit)
         checking = False                     # pipeline finished - too late to stop, save results
         commit = state["scan"]["commit"]
 
@@ -74,7 +84,11 @@ def generate_docs(url: str, limit: int | None = None, trigger: str = "manual",
 
     except Exception as e:
         checking = False                     # so this message can't raise RunCancelled again
-        record(f"Run {run_id} FAILED: {str(e)[:200]}")
+        message = str(e)
+        if not github_token and any(hint in message.lower() for hint in PRIVATE_HINTS):
+            message = ("Could not clone the repository - it may be private. "
+                       "Sign in with GitHub and try again.")
+        record(f"Run {run_id} FAILED: {message[:200]}")
         db.update_run(
             run_id,
             status="failed",

@@ -1,5 +1,6 @@
 """
-DocSync - Step 15: background job queue (+ Step 19b: stopping runs).
+DocSync - Step 15: background job queue (+ Step 19b: stopping runs,
+Step 20: runs started by a signed-in user can clone their private repos).
 
 POST /api/runs puts a run in the queue and returns immediately.
 A single worker thread executes runs one at a time:
@@ -15,7 +16,8 @@ from sqlmodel import select, col
 
 from app import cancellation, db, scanner, service
 
-_queue: "queue.Queue[tuple[int, str, int | None]]" = queue.Queue()
+# queue item: (run_id, url, limit, github_login, github_token)
+_queue: "queue.Queue[tuple[int, str, int | None, str | None, str | None]]" = queue.Queue()
 _waiting: list[int] = []          # run ids waiting, in order
 _lock = threading.Lock()
 _worker: threading.Thread | None = None
@@ -33,18 +35,23 @@ def normalize_url(url: str) -> str:
     return f"https://github.com/{match.group(1)}/{match.group(2)}"
 
 
-def submit(url: str, limit: int | None = None, trigger: str = "manual") -> db.Run:
-    """Create a queued run for this repo and hand it to the worker. Returns the run."""
+def submit(url: str, limit: int | None = None, trigger: str = "manual",
+           github_user: db.User | None = None) -> db.Run:
+    """Create a queued run for this repo and hand it to the worker. Returns the run.
+    github_user: the signed-in user - their token is used to clone private repos."""
     url = normalize_url(url)
     db.init_db()
     user = db.get_or_create_user()
     repo = db.get_or_create_repo(url, scanner.repo_name_from_url(url), owner_id=user.id)
     run = db.create_run(repo.id, trigger=trigger)
-    db.add_log(run.id, f"Run {run.id} queued for {url}")
+    who = f" (as {github_user.login})" if github_user else ""
+    db.add_log(run.id, f"Run {run.id} queued for {url}{who}")
 
+    login = github_user.login if github_user else None
+    token = github_user.access_token if github_user else None
     with _lock:
         _waiting.append(run.id)
-    _queue.put((run.id, url, limit))
+    _queue.put((run.id, url, limit, login, token))
     return run
 
 
@@ -88,14 +95,15 @@ def queue_length() -> int:
 
 def _work():
     while True:
-        run_id, url, limit = _queue.get()
+        run_id, url, limit, login, token = _queue.get()
         try:
             with _lock:
                 if run_id in _waiting:
                     _waiting.remove(run_id)
             if cancellation.is_requested(run_id):    # stopped while it was waiting - skip it
                 continue
-            service.generate_docs(url, limit=limit, run_id=run_id, echo=True)
+            service.generate_docs(url, limit=limit, run_id=run_id, echo=True,
+                                  github_login=login, github_token=token)
         except cancellation.RunCancelled:            # service handles this; safety net
             db.update_run(run_id, status="cancelled", finished_at=db.now())
         except Exception as e:                       # service already records failures;

@@ -1,6 +1,7 @@
 """
 DocSync - Steps 15-16: web API (FastAPI) + live run logs over WebSocket.
 Step 19b: POST /api/runs/{run_id}/cancel stops a run.
+Step 20:  GitHub login (routes in auth.py); runs use the signed-in user's token.
 
 Start the server (from the backend folder, venv active):
     uvicorn app.main:app --reload --reload-dir app --port 8000
@@ -13,11 +14,11 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from app import config, db, jobs, llm
+from app import auth, config, db, jobs, llm
 
 POLL_SECONDS = 0.5                 # how often the WebSocket checks for new log lines
 FINISHED = {"done", "failed", "cancelled"}
@@ -60,11 +61,13 @@ async def lifespan(app: FastAPI):
     if stale:
         print(f"[startup] marked {stale} unfinished run(s) from a previous session as failed")
     jobs.start_worker()
+    login_state = "on" if auth.configured() else "OFF (add GITHUB_CLIENT_ID/SECRET to .env)"
+    print(f"[startup] GitHub login: {login_state}")
     print(f"[startup] {config.APP_NAME} API ready - docs at http://localhost:8000/docs")
     yield
 
 
-app = FastAPI(title=f"{config.APP_NAME} API", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title=f"{config.APP_NAME} API", version="0.4.0", lifespan=lifespan)
 
 # Allow the React dev server (Vite, Step 17) to call this API from the browser
 app.add_middleware(
@@ -74,6 +77,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# GitHub login + "your repositories" (Step 20)
+app.include_router(auth.router)
 
 
 # ---------- converting database rows to JSON ----------
@@ -144,6 +150,7 @@ def health():
         "fast_model": llm.get_model(provider, "fast"),
         "smart_model": llm.get_model(provider, "smart"),
         "queue_length": jobs.queue_length(),
+        "github_login": auth.configured(),
     }
 
 
@@ -153,10 +160,12 @@ class RunRequest(BaseModel):
 
 
 @app.post("/api/runs", status_code=202)
-def start_run(request: RunRequest):
-    """Queue DocSync for a GitHub repo. Returns immediately with the run id."""
+def start_run(body: RunRequest, request: Request):
+    """Queue DocSync for a GitHub repo. Returns immediately with the run id.
+    If you're signed in with GitHub, your token is used (private repos work)."""
+    user = auth.current_user(request)
     try:
-        run = jobs.submit(request.url, limit=request.limit)
+        run = jobs.submit(body.url, limit=body.limit, github_user=user)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return run_to_dict(run)
