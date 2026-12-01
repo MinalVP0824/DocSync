@@ -1,0 +1,89 @@
+/* Run page - live agent panel (layout A: timeline + terminal).
+   Uses the theme variables defined in styles.css. */
+
+.run-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.run-head h1 { margin: 0 0 10px; font-size: 30px; }
+.run-sub { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13px; color: var(--text-dim); }
+.run-actions { display: flex; align-items: center; gap: 12px; }
+.elapsed { font-family: var(--mono); font-size: 12px; color: var(--text-dim); white-space: nowrap; }
+
+/* Thin progress bar */
+.run-progress { height: 2px; background: rgba(255, 255, 255, 0.08); border-radius: 2px; margin: 0 0 22px; overflow: hidden; }
+.run-progress-fill {
+  height: 100%; border-radius: 2px;
+  background: linear-gradient(90deg, #6b6b6b, #ffffff);
+  box-shadow: 0 0 12px rgba(255, 255, 255, 0.5);
+  transition: width 0.6s ease;
+}
+
+/* Timeline + terminal */
+.run-grid { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 16px; align-items: start; }
+
+.timeline { padding: 16px 18px; }
+.timeline-title { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--g-500); margin-bottom: 8px; }
+.stage { display: flex; align-items: center; gap: 10px; padding: 9px 0; font-size: 14px; border-bottom: 1px solid var(--line); }
+.stage:last-child { border-bottom: none; }
+.stage-name { flex: 1; }
+.stage-detail { font-family: var(--mono); font-size: 11px; color: var(--text-dim); }
+.stage-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+.stage-done .stage-dot { background: #e8e8e8; }
+.stage-done .stage-name { color: var(--g-200); }
+.stage-active .stage-dot { background: #fff; box-shadow: 0 0 10px rgba(255, 255, 255, 0.9); animation: pulse 1.2s infinite; }
+.stage-active .stage-name { color: #fff; }
+.stage-active .stage-detail { color: #fff; }
+.stage-pending { opacity: 0.45; }
+.stage-pending .stage-dot { border: 1px solid var(--g-400); }
+.stage-failed .stage-dot { border: 1px solid var(--bad); }
+.stage-failed .stage-name { color: var(--bad); }
+
+/* Terminal */
+.terminal {
+  background: rgba(8, 8, 8, 0.88); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--edge), var(--shadow); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  overflow: hidden;
+}
+.terminal-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-bottom: 1px solid var(--line);
+  font-family: var(--mono); font-size: 11px; color: var(--g-500);
+}
+.terminal-lights { display: flex; gap: 6px; }
+.terminal-lights span { width: 9px; height: 9px; border-radius: 50%; border: 1px solid var(--g-600); }
+.terminal-body {
+  height: 460px; overflow-y: auto; padding: 12px 14px;
+  font-family: var(--mono); font-size: 12px; line-height: 1.75; color: #c4c4c4;
+}
+.terminal-body::-webkit-scrollbar { width: 8px; }
+.terminal-body::-webkit-scrollbar-thumb { background: #2a2a2a; border-radius: 8px; }
+.log-line { display: flex; gap: 12px; }
+.log-agent { flex: 0 0 96px; color: var(--g-500); }
+.log-msg { flex: 1; white-space: pre-wrap; word-break: break-word; }
+.log-line.latest .log-msg { color: #fff; }
+.log-line.system .log-msg { color: var(--g-400); }
+.cursor { display: inline-block; width: 7px; height: 13px; background: #fff; vertical-align: -2px; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+
+.jump-latest {
+  font-family: var(--mono); font-size: 11px; color: var(--g-200); cursor: pointer;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line-strong); border-radius: var(--pill); padding: 3px 10px;
+}
+
+/* Result card (shown when the run ends) */
+.run-result { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 28px; align-items: center; margin-top: 16px; }
+.result-score { font-family: var(--font-display); font-weight: 300; font-size: 56px; letter-spacing: -0.04em; line-height: 1; }
+.result-score small { font-size: 20px; color: var(--g-500); }
+.result-score-label { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--g-500); margin-top: 8px; }
+.result-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; font-size: 14px; }
+.result-meta-label { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--g-500); margin-bottom: 4px; }
+.result-actions { display: flex; flex-direction: column; gap: 8px; }
+
+.error-details { margin-top: 10px; }
+.error-details summary { cursor: pointer; color: var(--g-300); font-size: 13px; }
+.error-details pre { white-space: pre-wrap; font-family: var(--mono); font-size: 11px; color: var(--g-400); max-height: 220px; overflow: auto; }
+
+@media (max-width: 860px) {
+  .run-grid { grid-template-columns: 1fr; }
+  .run-result { grid-template-columns: 1fr; }
+  .terminal-body { height: 360px; }
+}
