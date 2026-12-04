@@ -53,6 +53,14 @@ export const api = {
   // Update history + diffs (Step 22)
   getChanges: (repoId) => request(`/api/repos/${repoId}/changes`),
   getDocDiff: (versionId) => request(`/api/docs/${versionId}/diff`),
+
+  // Pull requests (Step 23)
+  prTarget: (repoId) => request(`/api/repos/${repoId}/pr-target`),
+  createPullRequest: (repoId, docs, layout) =>
+    request(`/api/repos/${repoId}/pull-request`, {
+      method: "POST",
+      body: JSON.stringify({ docs, layout }),
+    }),
 };
 
 // Sign-in is a full page visit (the browser goes to GitHub and comes back), not a fetch

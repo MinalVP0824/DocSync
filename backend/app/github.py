@@ -4,6 +4,7 @@ DocSync - Step 20: talking to GitHub.
   - REST API: who is this user, which repositories can they see
   - git_auth() / git_env(): let git reach PRIVATE repos with the user's token,
     without ever putting the token in a URL, a log line or .git/config
+  - Step 23: create_pull_request() - one commit + branch + PR, all through the API
 """
 import base64
 import os
@@ -55,17 +56,35 @@ def exchange_code(client_id: str, client_secret: str, code: str, redirect_uri: s
     return data["access_token"]
 
 
-def get(token: str, path: str, params: dict | None = None):
-    """GET from the GitHub REST API with the user's token."""
+def api_request(token: str, method: str, path: str, payload: dict | None = None,
+                params: dict | None = None):
+    """Call the GitHub REST API with the user's token. Raises GitHubError with GitHub's message."""
     try:
-        response = httpx.get(API + path, headers=_headers(token), params=params, timeout=TIMEOUT)
+        response = httpx.request(method, API + path, headers=_headers(token), json=payload,
+                                 params=params, timeout=TIMEOUT)
     except httpx.HTTPError as e:
         raise GitHubError(f"Could not reach GitHub: {e}")
+
     if response.status_code == 401:
         raise GitHubError("Your GitHub sign-in has expired. Please sign in again.", 401)
     if response.status_code >= 400:
-        raise GitHubError(f"GitHub API error {response.status_code}: {response.text[:200]}")
-    return response.json()
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        message = data.get("message") or response.text[:200] or f"error {response.status_code}"
+        details = "; ".join(str(e.get("message") or e.get("code"))
+                            for e in data.get("errors", []) if isinstance(e, dict))
+        if details:
+            message += f" ({details})"
+        status = response.status_code if response.status_code in (403, 404, 409, 422) else 502
+        raise GitHubError(f"GitHub: {message}", status)
+
+    return response.json() if response.content else {}
+
+
+def get(token: str, path: str, params: dict | None = None):
+    return api_request(token, "GET", path, params=params)
 
 
 def get_user(token: str) -> dict:
@@ -103,6 +122,64 @@ def list_repos(token: str, max_pages: int = 3) -> list[dict]:
         }
         for r in raw
     ]
+
+
+# ---------- pull requests (Step 23) ----------
+def repo_info(token: str, owner: str, name: str) -> dict:
+    """Default branch, private?, and what YOU may do (permissions.push)."""
+    return get(token, f"/repos/{owner}/{name}")
+
+
+def _create_branch(token: str, base_path: str, branch: str, sha: str) -> str:
+    """Create the branch; if the name is taken, try branch-2, branch-3, ..."""
+    for attempt in range(1, 10):
+        name = branch if attempt == 1 else f"{branch}-{attempt}"
+        try:
+            api_request(token, "POST", f"{base_path}/git/refs",
+                        {"ref": f"refs/heads/{name}", "sha": sha})
+            return name
+        except GitHubError as e:
+            if e.status == 422 and "already exists" in str(e).lower():
+                continue
+            raise
+    raise GitHubError("Could not find a free branch name for the pull request", 409)
+
+
+def create_pull_request(token: str, owner: str, name: str, files: dict[str, str],
+                        branch: str, title: str, body: str) -> dict:
+    """files = {path in repo: text}. Makes ONE commit on top of the default branch,
+    puts it on a new branch and opens a pull request. Returns number, url, branch, base."""
+    base_path = f"/repos/{owner}/{name}"
+
+    info = repo_info(token, owner, name)
+    if not info.get("permissions", {}).get("push"):
+        raise GitHubError(f"You don't have write access to {owner}/{name}. DocSync can only open "
+                          "pull requests on repositories you can push to.", 403)
+    base = info["default_branch"]
+
+    # 1. where the default branch is now
+    base_sha = get(token, f"{base_path}/git/ref/heads/{base}")["object"]["sha"]
+    base_tree = get(token, f"{base_path}/git/commits/{base_sha}")["tree"]["sha"]
+
+    # 2. a new tree = the current files + our documents
+    tree = api_request(token, "POST", f"{base_path}/git/trees", {
+        "base_tree": base_tree,
+        "tree": [{"path": path, "mode": "100644", "type": "blob", "content": text}
+                 for path, text in files.items()],
+    })
+    if tree["sha"] == base_tree:
+        raise GitHubError("These documents are already in the repository exactly like this - "
+                          "nothing to change.", 409)
+
+    # 3. one commit with that tree, on a new branch
+    commit = api_request(token, "POST", f"{base_path}/git/commits",
+                         {"message": title, "tree": tree["sha"], "parents": [base_sha]})
+    branch_name = _create_branch(token, base_path, branch, commit["sha"])
+
+    # 4. the pull request
+    pr = api_request(token, "POST", f"{base_path}/pulls",
+                     {"title": title, "head": branch_name, "base": base, "body": body})
+    return {"number": pr["number"], "url": pr["html_url"], "branch": branch_name, "base": base}
 
 
 # ---------- letting git use the token ----------

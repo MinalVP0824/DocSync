@@ -4,6 +4,7 @@ Step 19b: POST /api/runs/{run_id}/cancel stops a run.
 Step 20:  GitHub login (routes in auth.py); runs use the signed-in user's token.
 Step 21:  commit watcher - auto-update on/off, "Check now".
 Step 22:  update history + document diffs (Changes tab).
+Step 23:  open a pull request with the docs.
 
 Start the server (from the backend folder, venv active):
     uvicorn app.main:app --reload --reload-dir app --port 8000
@@ -20,7 +21,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from app import auth, changes, config, db, jobs, llm, watcher
+from app import auth, changes, config, db, github, jobs, llm, publisher, watcher
 
 POLL_SECONDS = 0.5                 # how often the WebSocket checks for new log lines
 FINISHED = {"done", "failed", "cancelled"}
@@ -71,7 +72,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title=f"{config.APP_NAME} API", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title=f"{config.APP_NAME} API", version="0.7.0", lifespan=lifespan)
 
 # Allow the React dev server (Vite, Step 17) to call this API from the browser
 app.add_middleware(
@@ -141,6 +142,20 @@ def doc_to_dict(doc: db.DocVersion, with_content: bool = True) -> dict:
     if with_content:
         data["content"] = doc.content
     return data
+
+
+def pr_to_dict(pr: db.PullRequest) -> dict:
+    return {
+        "id": pr.id,
+        "number": pr.number,
+        "url": pr.url,
+        "branch": pr.branch,
+        "base": pr.base,
+        "files": [f for f in pr.files.split(", ") if f],
+        "commit": pr.commit,
+        "opened_by": pr.opened_by,
+        "created_at": iso(pr.created_at),
+    }
 
 
 # ---------- REST endpoints ----------
@@ -230,6 +245,7 @@ def get_repo(repo_id: int):
         "runs": [run_to_dict(r) for r in db.list_runs(repo_id)],
         "docs": {doc_type: doc_to_dict(d, with_content=False) for doc_type, d in docs.items()},
         "watch_status": watcher.status_of(repo_id),
+        "pull_requests": [pr_to_dict(p) for p in db.list_pull_requests(repo_id)],
     }
 
 
@@ -263,6 +279,37 @@ def get_changes(repo_id: int, limit: int = 20):
     if db.get_repo(repo_id) is None:
         raise HTTPException(status_code=404, detail="Repo not found")
     return changes.repo_changes(repo_id, limit=limit)
+
+
+@app.get("/api/repos/{repo_id}/pr-target")
+def get_pr_target(repo_id: int, request: Request):
+    """For the Create PR dialog: signed in? default branch? can you push?"""
+    repo = db.get_repo(repo_id)
+    if repo is None:
+        raise HTTPException(status_code=404, detail="Repo not found")
+    return publisher.pr_target(repo, auth.current_user(request))
+
+
+class PullRequestRequest(BaseModel):
+    docs: list[str]
+    layout: str = "docs"         # "docs" = all in docs/, "root" = README.md at the root
+
+
+@app.post("/api/repos/{repo_id}/pull-request", status_code=201)
+def create_pull_request(repo_id: int, body: PullRequestRequest, request: Request):
+    """Open a pull request on GitHub that adds the chosen documents to the repo."""
+    user = auth.current_user(request)
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in with GitHub to open a pull request")
+    try:
+        pr = publisher.open_pull_request(repo_id, user, body.docs, body.layout)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Repo not found")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except github.GitHubError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    return pr_to_dict(pr)
 
 
 @app.get("/api/repos/{repo_id}/docs")

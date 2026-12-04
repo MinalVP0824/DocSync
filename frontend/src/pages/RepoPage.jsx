@@ -5,6 +5,7 @@ import StatusBadge from "../components/StatusBadge.jsx";
 import ScoreBadge from "../components/ScoreBadge.jsx";
 import Markdown, { extractHeadings } from "../components/Markdown.jsx";
 import ChangesTab from "../components/ChangesTab.jsx";
+import CreatePrDialog from "../components/CreatePrDialog.jsx";
 import { timeAgo, shortCommit, parseTime } from "../utils.js";
 import "./RepoPage.css";
 
@@ -50,6 +51,8 @@ export default function RepoPage() {
   const [copied, setCopied] = useState(false);
   const [watchBusy, setWatchBusy] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [prOpen, setPrOpen] = useState(false);
+  const [newPr, setNewPr] = useState(null);
   const runKeyRef = useRef("");
 
   // Load the repo (runs + doc list) and the full content of every document
@@ -57,6 +60,7 @@ export default function RepoPage() {
     setRepo(null);
     setDocs(null);
     setError("");
+    setNewPr(null);
     Promise.all([api.getRepo(repoId), api.getRepoDocs(repoId)])
       .then(([repoData, docsData]) => {
         runKeyRef.current = latestRunKey(repoData);
@@ -112,6 +116,8 @@ export default function RepoPage() {
     },
     [docs, setSearchParams]
   );
+
+  const closePrDialog = useCallback(() => setPrOpen(false), []);
 
   // Highlight the outline item for the section currently on screen
   useEffect(() => {
@@ -174,6 +180,13 @@ export default function RepoPage() {
     }
   }
 
+  // Pull request opened (Step 23)
+  function handlePrCreated(pr) {
+    setPrOpen(false);
+    setNewPr(pr);
+    setRepo((r) => ({ ...r, pull_requests: [pr, ...(r.pull_requests || [])] }));
+  }
+
   async function copyMarkdown() {
     await navigator.clipboard.writeText(doc.content);
     setCopied(true);
@@ -196,6 +209,7 @@ export default function RepoPage() {
   const generatedAt = doc ? parseTime(doc.created_at) : null;
   const ws = repo.watch_status || {};
   const showRunLink = ws.run_id && (ws.result === "started" || ws.result === "busy");
+  const latestPr = repo.pull_requests?.[0];
 
   let watchMeta = " / off";
   if (repo.watch) {
@@ -224,21 +238,36 @@ export default function RepoPage() {
                 <span className="mono">{shortCommit(repo.last_commit)}</span>
               </>
             )}
+            {latestPr && (
+              <>
+                <span className="sep">/</span>
+                <a href={latestPr.url} target="_blank" rel="noreferrer">
+                  PR #{latestPr.number}
+                </a>
+              </>
+            )}
             <span className="sep">/</span>
             <a href={repo.url} target="_blank" rel="noreferrer">
               GitHub
             </a>
           </div>
         </div>
-        {runInProgress ? (
-          <Link to={`/runs/${latestRun.id}`} className="btn">
-            View live run
-          </Link>
-        ) : (
-          <button className="btn" onClick={regenerate} disabled={starting}>
-            {starting ? "Starting..." : "Regenerate"}
-          </button>
-        )}
+        <div className="header-actions">
+          {available.length > 0 && (
+            <button className="btn btn-ghost" onClick={() => setPrOpen(true)}>
+              Create PR
+            </button>
+          )}
+          {runInProgress ? (
+            <Link to={`/runs/${latestRun.id}`} className="btn">
+              View live run
+            </Link>
+          ) : (
+            <button className="btn" onClick={regenerate} disabled={starting}>
+              {starting ? "Starting..." : "Regenerate"}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Auto-update strip */}
@@ -273,6 +302,22 @@ export default function RepoPage() {
           </button>
         </div>
       </div>
+
+      {/* Just opened a pull request */}
+      {newPr && (
+        <div className="pr-notice">
+          <span>PR #{newPr.number} opened on GitHub</span>
+          <span className="pr-notice-meta">
+            / {newPr.branch} -&gt; {newPr.base} /
+          </span>
+          <a href={newPr.url} target="_blank" rel="noreferrer">
+            View on GitHub
+          </a>
+          <button className="pr-notice-close" onClick={() => setNewPr(null)} aria-label="Dismiss">
+            ×
+          </button>
+        </div>
+      )}
 
       {error && <div className="error-box" style={{ marginBottom: 16 }}>{error}</div>}
 
@@ -377,6 +422,16 @@ export default function RepoPage() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {/* Create PR dialog (Step 23) */}
+      {prOpen && (
+        <CreatePrDialog
+          repo={repo}
+          available={available}
+          onClose={closePrDialog}
+          onCreated={handlePrCreated}
+        />
       )}
     </>
   );

@@ -2,12 +2,13 @@
 DocSync - Step 14: database (SQLite via SQLModel).
 
 Tables:
-  User        - who uses DocSync (a 'local' user + GitHub accounts from Step 20)
-  Repo        - a GitHub repository DocSync documents
-  Run         - one execution of the agent pipeline for a repo
-  RunLog      - every progress message of a run (shown live in the web UI)
-  DocVersion  - the content of each generated document; a new row only when it changes
-                (Step 22: dates and commit hashes are ignored when comparing)
+  User         - who uses DocSync (a 'local' user + GitHub accounts from Step 20)
+  Repo         - a GitHub repository DocSync documents
+  Run          - one execution of the agent pipeline for a repo
+  RunLog       - every progress message of a run (shown live in the web UI)
+  DocVersion   - the content of each generated document; a new row only when it changes
+                 (Step 22: dates and commit hashes are ignored when comparing)
+  PullRequest  - pull requests DocSync opened on GitHub (Step 23)
 """
 import re
 from datetime import datetime, timezone
@@ -107,9 +108,22 @@ class DocVersion(SQLModel, table=True):
     created_at: datetime = Field(default_factory=now)
 
 
+class PullRequest(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    repo_id: int = Field(foreign_key="repo.id", index=True)
+    number: int
+    url: str
+    branch: str
+    base: str = ""
+    files: str = ""                   # comma-separated paths in the repo
+    commit: str = ""                  # the documented commit
+    opened_by: str = ""               # GitHub login
+    created_at: datetime = Field(default_factory=now)
+
+
 # ---------- setup ----------
 def init_db():
-    """Create the tables if they don't exist yet."""
+    """Create the tables if they don't exist yet (new tables are added to an existing DB)."""
     SQLModel.metadata.create_all(engine)
 
 
@@ -249,9 +263,26 @@ def latest_docs(repo_id: int) -> dict[str, DocVersion]:
 
 
 def doc_history(repo_id: int, doc_type: str) -> list[DocVersion]:
-    """All versions of one document, newest first (for the diff view in Step 22)."""
+    """All versions of one document, newest first."""
     with get_session() as s:
         query = (select(DocVersion)
                  .where(DocVersion.repo_id == repo_id, DocVersion.doc_type == doc_type)
                  .order_by(DocVersion.id.desc()))
+        return list(s.exec(query))
+
+
+# ---------- pull requests (Step 23) ----------
+def add_pull_request(**fields) -> PullRequest:
+    with get_session() as s:
+        pr = PullRequest(**fields)
+        s.add(pr)
+        s.commit()
+        s.refresh(pr)
+        return pr
+
+
+def list_pull_requests(repo_id: int, limit: int = 5) -> list[PullRequest]:
+    with get_session() as s:
+        query = (select(PullRequest).where(PullRequest.repo_id == repo_id)
+                 .order_by(PullRequest.id.desc()).limit(limit))
         return list(s.exec(query))
