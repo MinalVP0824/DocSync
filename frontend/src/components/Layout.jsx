@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Link, NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet } from "react-router-dom";
 import { api } from "../api.js";
 import { retryAuthIfOffline } from "../useAuth.js";
+import { Brand } from "./Logo.jsx";
 import UserMenu from "./UserMenu.jsx";
 
 // The frame around the app pages: top bar, page content (<Outlet />), footer.
@@ -47,12 +48,7 @@ export default function Layout() {
   return (
     <div className="app">
       <header className="topbar">
-        <Link to="/" className="brand">
-          <span className="brand-logo">D</span>
-          <span>
-            Doc<span className="accent">Sync</span>
-          </span>
-        </Link>
+        <Brand />
         <nav className="nav">
           <NavLink to="/dashboard">Repositories</NavLink>
         </nav>

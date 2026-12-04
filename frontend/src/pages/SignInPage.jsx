@@ -1,6 +1,7 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { loginUrl } from "../api.js";
 import { signOut, useAuth } from "../useAuth.js";
+import { LogoMark } from "../components/Logo.jsx";
 import "./SignInPage.css";
 
 // /signin?next=/repos/3  -> after GitHub, come back to /repos/3
@@ -67,7 +68,9 @@ export default function SignInPage() {
         ← Back to home
       </Link>
       <div className="signin-card">
-        <div className="signin-logo">D</div>
+        <div className="signin-logo">
+          <LogoMark size={24} />
+        </div>
         <h1 className="signin-title">Sign in to DocSync</h1>
         {error && (
           <div className="error-box" style={{ marginTop: 18 }}>

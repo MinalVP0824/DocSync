@@ -1,0 +1,3 @@
+/* DocSync logo mark (folded-page D with the S inside) */
+.brand-logo { display: inline-flex; align-items: center; justify-content: center; }
+.brand-logo svg, .signin-logo svg { display: block; }

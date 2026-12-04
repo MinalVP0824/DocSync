@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../useAuth.js";
 import UserMenu from "../components/UserMenu.jsx";
+import { Brand } from "../components/Logo.jsx";
 import {
   BentoGrid,
   CommitSimulator,
@@ -85,12 +86,7 @@ export default function LandingPage() {
 
       {/* Top bar */}
       <header className="lp-nav">
-        <Link to="/" className="brand">
-          <span className="brand-logo">D</span>
-          <span>
-            Doc<span className="accent">Sync</span>
-          </span>
-        </Link>
+        <Brand />
         <nav className="lp-links">
           {SECTIONS.map(([id, label]) => (
             <button key={id} onClick={() => scrollToSection(id)}>
