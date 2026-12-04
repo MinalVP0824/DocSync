@@ -1,0 +1,16 @@
+/* Code-symbol cursor trail (whole site). Symbols drift off and fade. */
+.code-trail { position: fixed; inset: 0; pointer-events: none; z-index: 9999; overflow: hidden; }
+.code-trail-symbol {
+  position: absolute; font-family: var(--mono); color: #fff; white-space: nowrap;
+  text-shadow: 0 0 8px rgba(255, 255, 255, 0.8);
+  transform: translate(-50%, -50%);
+  animation: code-drift 0.9s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+@keyframes code-drift {
+  from { opacity: 0.95; transform: translate(-50%, -50%); }
+  to {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) rotate(var(--rot));
+  }
+}

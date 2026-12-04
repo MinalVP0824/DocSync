@@ -358,7 +358,7 @@ export default function RunPage() {
             <Link to={`/repos/${final.repo_id}`} className="btn">
               Open documentation
             </Link>
-            <Link to="/" className="btn btn-ghost">
+            <Link to="/dashboard" className="btn btn-ghost">
               New run
             </Link>
           </div>
@@ -374,7 +374,7 @@ export default function RunPage() {
             Finished work is cached, and docs from earlier runs are unchanged.
           </p>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <Link to="/" className="btn">
+            <Link to="/dashboard" className="btn">
               New run
             </Link>
             {hasDocs && (

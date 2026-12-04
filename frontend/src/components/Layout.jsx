@@ -4,10 +4,10 @@ import { api } from "../api.js";
 import { retryAuthIfOffline } from "../useAuth.js";
 import UserMenu from "./UserMenu.jsx";
 
-// The frame around every page: top bar, page content (<Outlet />), footer.
+// The frame around the app pages: top bar, page content (<Outlet />), footer.
 // The status dot checks /api/health every 15 seconds:
 //   white = connected (hover to see the model), red + text = backend offline.
-// On the right: Sign in with GitHub / your avatar (Step 20).
+// On the right: Sign in / your avatar (Step 20).
 export default function Layout() {
   const [health, setHealth] = useState(null);
   const [offline, setOffline] = useState(false);
@@ -54,9 +54,7 @@ export default function Layout() {
           </span>
         </Link>
         <nav className="nav">
-          <NavLink to="/" end>
-            Repositories
-          </NavLink>
+          <NavLink to="/dashboard">Repositories</NavLink>
         </nav>
         <div className="topbar-right">
           <div className="health" title={tooltip}>

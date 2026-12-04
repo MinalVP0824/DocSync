@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { GITHUB_LOGIN_URL } from "../api.js";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { signOut, useAuth } from "../useAuth.js";
 import "./UserMenu.css";
 
@@ -11,12 +10,13 @@ function initials(user) {
 }
 
 // Top-bar account area.
-//   signed out -> "Sign in with GitHub"
+//   signed out -> "Sign in" (goes to /signin and comes back here afterwards)
 //   signed in  -> avatar; click for a small menu
 //   login not set up / backend offline -> nothing
 export default function UserMenu() {
   const auth = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [open, setOpen] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
   const menuRef = useRef(null);
@@ -41,10 +41,11 @@ export default function UserMenu() {
   if (!auth || !auth.configured) return null;
 
   if (!auth.signed_in) {
+    const next = encodeURIComponent(location.pathname + location.search);
     return (
-      <a className="btn btn-ghost signin-btn" href={GITHUB_LOGIN_URL}>
-        Sign in with GitHub
-      </a>
+      <Link className="btn btn-ghost signin-btn" to={`/signin?next=${next}`}>
+        Sign in
+      </Link>
     );
   }
 
@@ -52,7 +53,7 @@ export default function UserMenu() {
 
   function goToYourRepos() {
     setOpen(false);
-    navigate("/");
+    navigate("/dashboard");
     setTimeout(() => {
       document.getElementById("your-repos")?.scrollIntoView({ behavior: "smooth" });
     }, 80);

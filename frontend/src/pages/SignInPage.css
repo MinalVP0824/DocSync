@@ -1,0 +1,31 @@
+/* Sign-in page (option 1: centered card) */
+.signin-page {
+  position: relative; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  padding: 40px 20px;
+}
+.signin-back { position: absolute; top: 22px; left: 28px; font-size: 13px; color: var(--text-dim); }
+.signin-back:hover { color: #fff; }
+
+.signin-card {
+  width: 100%; max-width: 380px; text-align: center; padding: 34px 30px;
+  background: rgba(12, 12, 12, 0.85); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 18px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6); backdrop-filter: blur(6px);
+  animation: signin-in 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.signin-logo {
+  width: 40px; height: 40px; margin: 0 auto 16px; border-radius: 10px; background: #f2f2f2; color: #050505;
+  display: flex; align-items: center; justify-content: center; font-family: var(--font-display); font-size: 18px;
+}
+.signin-title { margin: 0; font-family: var(--font-display); font-weight: 300; font-size: 22px; color: #f2f2f2; }
+.signin-text { margin: 10px 0 24px; font-size: 14px; line-height: 1.6; color: var(--text-dim); }
+.signin-btn { display: block; width: 100%; text-align: center; padding: 11px 14px; }
+.signin-or {
+  display: flex; align-items: center; gap: 10px; margin: 16px 0; color: var(--g-500);
+  font-family: var(--mono); font-size: 11px;
+}
+.signin-or::before, .signin-or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.signin-note { margin-top: 20px; font-family: var(--mono); font-size: 11px; line-height: 1.6; color: var(--g-500); }
+.signin-card .error-box { margin: 0 0 18px; text-align: left; }
+
+@keyframes signin-in { from { opacity: 0; transform: translateY(14px) scale(0.98); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .signin-card { animation: none; } }

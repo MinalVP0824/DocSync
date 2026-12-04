@@ -2,6 +2,7 @@
 DocSync - Step 20: GitHub login (OAuth) + session cookie.
 
   GET  /api/auth/github/login     -> sends the browser to GitHub's "Authorize DocSync" page
+                                     (?next=/repos/3 = where to come back to afterwards)
   GET  /api/auth/github/callback  -> GitHub sends the browser back here with a one-time code
   GET  /api/auth/me               -> who is signed in (the frontend asks on page load)
   POST /api/auth/logout           -> sign out (DocSync forgets the token)
@@ -16,7 +17,7 @@ import os
 import secrets
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlmodel import select
 
@@ -37,7 +38,9 @@ if not SESSION_SECRET:
 
 SESSION_COOKIE = "docsync_session"
 STATE_COOKIE = "docsync_oauth_state"
+NEXT_COOKIE = "docsync_oauth_next"
 SESSION_DAYS = 30
+DEFAULT_NEXT = "/dashboard"
 
 router = APIRouter()
 
@@ -68,6 +71,13 @@ def read_session(cookie: str | None) -> int | None:
     return int(value)
 
 
+def safe_next(path: str | None) -> str:
+    """Only allow going back to a page of OUR app ("/repos/3"), never another website."""
+    if not path or not path.startswith("/") or path.startswith("//") or "\\" in path:
+        return DEFAULT_NEXT
+    return path
+
+
 def current_user(request: Request) -> db.User | None:
     """The signed-in user for this request (with a GitHub token), or None."""
     user_id = read_session(request.cookies.get(SESSION_COOKIE))
@@ -91,7 +101,7 @@ def save_github_user(info: dict, token: str) -> db.User:
         if user is None:
             user = db.User(login=info["login"])
         user.name = info.get("name") or info["login"]
-        user.avatar_url = info.get("avatar_url")
+        user.avatar_url = info.get("avatar_url") or ""
         user.access_token = token
         s.add(user)
         s.commit()
@@ -99,16 +109,21 @@ def save_github_user(info: dict, token: str) -> db.User:
         return user
 
 
-def _back_to_app(error: str | None = None) -> RedirectResponse:
-    url = FRONTEND_URL + "/"
-    if error:
-        url += "?" + urlencode({"login_error": error})
-    return RedirectResponse(url, status_code=302)
+def _redirect(path: str) -> RedirectResponse:
+    return RedirectResponse(FRONTEND_URL + path, status_code=302)
+
+
+def _signin_error(error: str) -> RedirectResponse:
+    """Back to the sign-in page, which shows the error."""
+    response = _redirect("/signin?" + urlencode({"login_error": error}))
+    response.delete_cookie(STATE_COOKIE)
+    response.delete_cookie(NEXT_COOKIE)
+    return response
 
 
 # ---------- endpoints ----------
 @router.get("/api/auth/github/login")
-def github_login():
+def github_login(next_path: str = Query(DEFAULT_NEXT, alias="next")):
     """Step 1 of OAuth: send the browser to GitHub."""
     if not configured():
         raise HTTPException(status_code=503, detail="GitHub login is not set up - add "
@@ -123,6 +138,7 @@ def github_login():
     }
     response = RedirectResponse("https://github.com/login/oauth/authorize?" + urlencode(params))
     response.set_cookie(STATE_COOKIE, state, max_age=600, httponly=True, samesite="lax")
+    response.set_cookie(NEXT_COOKIE, safe_next(next_path), max_age=600, httponly=True, samesite="lax")
     return response
 
 
@@ -130,25 +146,26 @@ def github_login():
 def github_callback(request: Request, code: str = "", state: str = "", error: str = ""):
     """Step 2-4 of OAuth: GitHub came back with a code -> token -> user -> session cookie."""
     if error:                                        # e.g. the user clicked Cancel on GitHub
-        return _back_to_app("GitHub sign-in was cancelled")
+        return _signin_error("GitHub sign-in was cancelled")
 
     expected = request.cookies.get(STATE_COOKIE)
     if not code or not expected or not hmac.compare_digest(state.encode(), expected.encode()):
-        return _back_to_app("The sign-in link expired - please try again")
+        return _signin_error("The sign-in link expired - please try again")
 
     try:
         token = github.exchange_code(CLIENT_ID, CLIENT_SECRET, code, REDIRECT_URI)
         info = github.get_user(token)
     except github.GitHubError as e:
-        return _back_to_app(str(e))
+        return _signin_error(str(e))
 
     user = save_github_user(info, token)
     print(f"[auth] signed in as {user.login}")
 
-    response = _back_to_app()
+    response = _redirect(safe_next(request.cookies.get(NEXT_COOKIE)))
     response.set_cookie(SESSION_COOKIE, make_session(user.id),
                         max_age=SESSION_DAYS * 24 * 3600, httponly=True, samesite="lax")
     response.delete_cookie(STATE_COOKIE)
+    response.delete_cookie(NEXT_COOKIE)
     return response
 
 

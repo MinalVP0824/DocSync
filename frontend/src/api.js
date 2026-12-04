@@ -66,6 +66,11 @@ export const api = {
 // Sign-in is a full page visit (the browser goes to GitHub and comes back), not a fetch
 export const GITHUB_LOGIN_URL = "/api/auth/github/login";
 
+// Sign-in link that comes back to a given page afterwards, e.g. loginUrl("/repos/3")
+export function loginUrl(next) {
+  return next ? `${GITHUB_LOGIN_URL}?next=${encodeURIComponent(next)}` : GITHUB_LOGIN_URL;
+}
+
 // WebSocket address for live run logs (also goes through the Vite proxy)
 export function runSocketUrl(runId) {
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
