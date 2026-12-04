@@ -2,9 +2,12 @@
 DocSync - LangGraph orchestrator.
 Wires every agent into one graph with shared state:
 
-  scan -> parse -> summarize -> index -> hierarchy -> planner -> dispatch
+  scan -> parse -> summarize -> index -> hierarchy -> planner -> update -> dispatch
   dispatch -> (readme | architecture | api_reference) -> dispatch ...
   dispatch (queue empty) -> verify -> [fix -> verify]* -> END
+
+Step 22: the update agent compares with the last documented commit and
+filters the planner's queue - unaffected documents are kept, not rewritten.
 """
 import operator
 from pathlib import Path
@@ -13,11 +16,12 @@ from typing import Annotated, TypedDict
 from langgraph.graph import StateGraph, START, END
 
 from app import (config, scanner, code_parser, summarizer, code_index, hierarchy, planner,
-                 readme_writer, architecture_writer, api_writer, verifier, api_fixer)
+                 update_agent, readme_writer, architecture_writer, api_writer, verifier,
+                 api_fixer)
 
 MAX_FIX_ROUNDS = 2
 
-# ---------- progress reporting (the web app will replace this hook later) ----------
+# ---------- progress reporting (the web app replaces this hook) ----------
 _progress_hook = print
 
 
@@ -44,6 +48,7 @@ def merge_dicts(a: dict, b: dict) -> dict:
 class DocState(TypedDict, total=False):
     url: str
     limit: int | None
+    previous: dict                                # last documented commit + doc contents
     repo_name: str
     repo_path: str
     scan: dict
@@ -52,6 +57,7 @@ class DocState(TypedDict, total=False):
     index_stats: dict
     hierarchy: dict
     plan: dict
+    update: dict                                  # update agent decision (Step 22)
     queue: list
     current_doc: str | None
     docs: Annotated[dict, merge_dicts]            # each writer adds its own entry
@@ -121,6 +127,25 @@ def node_plan(state: DocState) -> dict:
             "logs": emit(f"Planner strategy: {plan['strategy']}")}
 
 
+def node_update(state: DocState) -> dict:
+    """Step 22: only rewrite the documents the new commit actually affects."""
+    previous = state.get("previous") or {}
+    decision = update_agent.plan_update(Path(state["repo_path"]), state["scan"], state["parsed"],
+                                        state.get("queue", []), previous)
+    logs = emit(decision["summary"])
+    for doc in decision["regenerate"]:
+        why = decision["reasons"].get(doc, [])
+        if why and decision["mode"] == "incremental":
+            name = update_agent.DOC_NAMES.get(doc, doc)
+            log(f"  {name}: " + "; ".join(why[:3]) + (" ..." if len(why) > 3 else ""))
+
+    kept = {}
+    if decision["keep"]:
+        kept = update_agent.restore_docs(state["repo_name"], previous.get("docs", {}),
+                                         decision["keep"])
+    return {"update": decision, "queue": decision["regenerate"], "docs": kept, "logs": logs}
+
+
 def node_dispatch(state: DocState) -> dict:
     queue = list(state.get("queue", []))
     if not queue:
@@ -135,7 +160,7 @@ def route_next(state: DocState) -> str:
 
 
 def node_readme(state: DocState) -> dict:
-    # Only link to documents that were actually produced
+    # Only link to documents that were actually produced (or kept from the last run)
     finished = [doc_type for doc_type, info in state.get("docs", {}).items()
                 if info.get("status") == "done"]
     result = readme_writer.write_readme(Path(state["repo_path"]), state["scan"],
@@ -199,6 +224,9 @@ def node_verify(state: DocState) -> dict:
 
 def route_after_verify(state: DocState) -> str:
     report = state.get("verification", {})
+    update = state.get("update") or {}
+    if "api_reference" in update.get("keep", []):
+        return "end"      # API.md was kept from the last run - it was already verified and fixed
     if report.get("fixable", 0) > 0 and state.get("fix_round", 0) < MAX_FIX_ROUNDS:
         return "fix"
     return "end"
@@ -232,6 +260,7 @@ def build_graph():
     g.add_node("index", node_index)
     g.add_node("hierarchy", node_hierarchy)
     g.add_node("planner", node_plan)
+    g.add_node("update", node_update)
     g.add_node("dispatch", node_dispatch)
     g.add_node("readme", node_readme)
     g.add_node("architecture", node_architecture)
@@ -246,7 +275,8 @@ def build_graph():
     g.add_edge("summarize", "index")
     g.add_edge("index", "hierarchy")
     g.add_edge("hierarchy", "planner")
-    g.add_edge("planner", "dispatch")
+    g.add_edge("planner", "update")
+    g.add_edge("update", "dispatch")
 
     # Dynamic part: dispatch decides which writer runs next
     g.add_conditional_edges("dispatch", route_next, {
@@ -266,10 +296,11 @@ def build_graph():
     return _graph
 
 
-def run(url: str, limit: int | None = None) -> dict:
-    """Run the whole agent graph for one repo and return the final state."""
-    initial = {"url": url, "limit": limit, "docs": {}, "fix_round": 0,
-               "verify_history": [], "logs": [], "errors": []}
+def run(url: str, limit: int | None = None, previous: dict | None = None) -> dict:
+    """Run the whole agent graph for one repo and return the final state.
+    previous = {"commit": last documented commit, "docs": {doc_type: content}}"""
+    initial = {"url": url, "limit": limit, "previous": previous or {}, "docs": {},
+               "fix_round": 0, "verify_history": [], "logs": [], "errors": []}
     return build_graph().invoke(initial, config={"recursion_limit": 80})
 
 

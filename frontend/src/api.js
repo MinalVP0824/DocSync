@@ -49,6 +49,10 @@ export const api = {
       body: JSON.stringify({ watch }),
     }),
   checkRepo: (repoId) => request(`/api/repos/${repoId}/check`, { method: "POST" }),
+
+  // Update history + diffs (Step 22)
+  getChanges: (repoId) => request(`/api/repos/${repoId}/changes`),
+  getDocDiff: (versionId) => request(`/api/docs/${versionId}/diff`),
 };
 
 // Sign-in is a full page visit (the browser goes to GitHub and comes back), not a fetch

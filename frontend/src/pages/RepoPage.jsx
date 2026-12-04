@@ -4,15 +4,18 @@ import { api } from "../api.js";
 import StatusBadge from "../components/StatusBadge.jsx";
 import ScoreBadge from "../components/ScoreBadge.jsx";
 import Markdown, { extractHeadings } from "../components/Markdown.jsx";
+import ChangesTab from "../components/ChangesTab.jsx";
 import { timeAgo, shortCommit, parseTime } from "../utils.js";
 import "./RepoPage.css";
 
 const TAB_ORDER = ["readme", "architecture", "api_reference", "verification"];
+const EXTRA_TABS = ["changes", "runs"];
 const TAB_LABELS = {
   readme: "README",
   architecture: "Architecture",
   api_reference: "API",
   verification: "Verification",
+  changes: "Changes",
   runs: "Runs",
 };
 const TAB_FILES = {
@@ -84,8 +87,11 @@ export default function RepoPage() {
   const available = docs ? TAB_ORDER.filter((t) => docs[t]) : [];
   const requested = searchParams.get("tab");
   const tab =
-    requested === "runs" || available.includes(requested) ? requested : available[0] || "runs";
-  const doc = docs && tab !== "runs" ? docs[tab] : null;
+    EXTRA_TABS.includes(requested) || available.includes(requested)
+      ? requested
+      : available[0] || "runs";
+  const isDocTab = TAB_ORDER.includes(tab);
+  const doc = docs && isDocTab ? docs[tab] : null;
   const headings = useMemo(() => (doc ? extractHeadings(doc.content) : []), [doc]);
 
   function openTab(next) {
@@ -272,7 +278,7 @@ export default function RepoPage() {
 
       {/* Tabs */}
       <div className="repo-tabs">
-        {[...available, "runs"].map((t) => (
+        {[...available, ...EXTRA_TABS].map((t) => (
           <button
             key={t}
             className={`repo-tab ${t === tab ? "active" : ""}`}
@@ -284,7 +290,7 @@ export default function RepoPage() {
       </div>
 
       {/* Document tab */}
-      {tab !== "runs" && doc && (
+      {isDocTab && doc && (
         <div className="doc-layout">
           <div>
             <div className="doc-toolbar">
@@ -328,9 +334,12 @@ export default function RepoPage() {
       )}
 
       {/* No documents yet */}
-      {tab !== "runs" && !doc && (
+      {isDocTab && !doc && (
         <div className="empty">No documents yet - click Regenerate to create them.</div>
       )}
+
+      {/* Changes tab (Step 22) */}
+      {tab === "changes" && <ChangesTab repoId={repo.id} refreshKey={latestRunKey(repo)} />}
 
       {/* Runs tab */}
       {tab === "runs" && (

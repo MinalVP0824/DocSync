@@ -3,6 +3,7 @@ DocSync - Steps 15-16: web API (FastAPI) + live run logs over WebSocket.
 Step 19b: POST /api/runs/{run_id}/cancel stops a run.
 Step 20:  GitHub login (routes in auth.py); runs use the signed-in user's token.
 Step 21:  commit watcher - auto-update on/off, "Check now".
+Step 22:  update history + document diffs (Changes tab).
 
 Start the server (from the backend folder, venv active):
     uvicorn app.main:app --reload --reload-dir app --port 8000
@@ -19,12 +20,12 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from app import auth, config, db, jobs, llm, watcher
+from app import auth, changes, config, db, jobs, llm, watcher
 
 POLL_SECONDS = 0.5                 # how often the WebSocket checks for new log lines
 FINISHED = {"done", "failed", "cancelled"}
 
-# Which agent wrote a log line (by its prefix) - used for coloured badges in the UI
+# Which agent wrote a log line (by its prefix) - used for the agent column in the UI
 AGENT_PREFIXES = [
     ("Scanner", "scanner"),
     ("Parser", "parser"),
@@ -33,6 +34,7 @@ AGENT_PREFIXES = [
     ("Hierarchy", "hierarchy"),
     ("Project overview", "hierarchy"),
     ("Planner", "planner"),
+    ("Update agent", "update"),
     ("Dispatch", "dispatch"),
     ("Architecture writer", "architecture"),
     ("API docs writer", "api_writer"),
@@ -69,7 +71,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title=f"{config.APP_NAME} API", version="0.5.0", lifespan=lifespan)
+app = FastAPI(title=f"{config.APP_NAME} API", version="0.6.0", lifespan=lifespan)
 
 # Allow the React dev server (Vite, Step 17) to call this API from the browser
 app.add_middleware(
@@ -254,6 +256,15 @@ def check_now(repo_id: int):
         raise HTTPException(status_code=404, detail="Repo not found")
 
 
+@app.get("/api/repos/{repo_id}/changes")
+def get_changes(repo_id: int, limit: int = 20):
+    """Update history: per finished run, what the update agent decided and which
+    documents changed (+added / -removed lines)."""
+    if db.get_repo(repo_id) is None:
+        raise HTTPException(status_code=404, detail="Repo not found")
+    return changes.repo_changes(repo_id, limit=limit)
+
+
 @app.get("/api/repos/{repo_id}/docs")
 def get_repo_docs(repo_id: int):
     """Latest content of every document of this repo."""
@@ -277,6 +288,15 @@ def get_doc_version(version_id: int):
     if doc is None:
         raise HTTPException(status_code=404, detail="Document version not found")
     return doc_to_dict(doc)
+
+
+@app.get("/api/docs/{version_id}/diff")
+def get_doc_diff(version_id: int):
+    """This version of a document compared with its previous version."""
+    result = changes.diff_for_version(version_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Document version not found")
+    return result
 
 
 # ---------- live logs (WebSocket) ----------

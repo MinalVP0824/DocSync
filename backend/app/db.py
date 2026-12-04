@@ -2,12 +2,14 @@
 DocSync - Step 14: database (SQLite via SQLModel).
 
 Tables:
-  User        - who uses DocSync (GitHub login arrives in Step 20; for now a 'local' user)
+  User        - who uses DocSync (a 'local' user + GitHub accounts from Step 20)
   Repo        - a GitHub repository DocSync documents
   Run         - one execution of the agent pipeline for a repo
   RunLog      - every progress message of a run (shown live in the web UI)
   DocVersion  - the content of each generated document; a new row only when it changes
+                (Step 22: dates and commit hashes are ignored when comparing)
 """
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -28,6 +30,23 @@ DOC_FILES = {                                     # which documents are stored
     "api_reference": "API.md",
     "verification": "VERIFICATION.md",
 }
+
+# Parts of a document that change on every run without the document really changing
+_MONTHS = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?"
+VOLATILE_PATTERNS = [
+    re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"),
+    re.compile(rf"\b{_MONTHS}\s+\d{{1,2}},?\s+\d{{4}}\b"),          # December 4, 2026
+    re.compile(rf"\b\d{{1,2}}\s+{_MONTHS}\s+\d{{4}}\b"),             # 4 December 2026
+    re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:[AaPp][Mm]|UTC)?\b"),  # 19:44 / 7:44 PM
+    re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b"),  # commit hashes
+]
+
+
+def comparable(content: str) -> str:
+    """The document with dates, times and commit hashes blanked out (for comparing)."""
+    for pattern in VOLATILE_PATTERNS:
+        content = pattern.sub("~", content)
+    return content.strip()
 
 
 def now() -> datetime:
@@ -58,12 +77,12 @@ class Repo(SQLModel, table=True):
 class Run(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     repo_id: int = Field(foreign_key="repo.id", index=True)
-    status: str = "queued"            # queued | running | done | failed
-    trigger: str = "manual"           # manual | commit (Step 21)
+    status: str = "queued"            # queued | running | done | failed | cancelled
+    trigger: str = "manual"           # manual | watch
     commit: str = ""
     score: Optional[int] = None       # verifier score (%)
     llm_calls: int = 0
-    plan_json: str = "{}"
+    plan_json: str = "{}"             # planner output + update agent decision (Step 22)
     verification_json: str = "{}"
     error: str = ""
     created_at: datetime = Field(default_factory=now)
@@ -199,8 +218,8 @@ def latest_doc(s: Session, repo_id: int, doc_type: str) -> DocVersion | None:
 
 
 def save_doc_versions(repo_id: int, run_id: int, commit: str, docs: dict) -> list[str]:
-    """Store each produced document. A new version is saved only if its content changed.
-    Returns the doc types that got a new version."""
+    """Store each produced document. A new version is saved only if its content really
+    changed (dates, times and commit hashes are ignored). Returns the doc types saved."""
     changed = []
     with get_session() as s:
         for doc_type, info in docs.items():
@@ -209,7 +228,7 @@ def save_doc_versions(repo_id: int, run_id: int, commit: str, docs: dict) -> lis
                 continue
             content = Path(path).read_text(encoding="utf-8")
             previous = latest_doc(s, repo_id, doc_type)
-            if previous and previous.content == content:
+            if previous and comparable(previous.content) == comparable(content):
                 continue
             s.add(DocVersion(repo_id=repo_id, run_id=run_id, doc_type=doc_type,
                              commit=commit, content=content))
