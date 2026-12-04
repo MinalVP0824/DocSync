@@ -1,5 +1,7 @@
 """
 DocSync - Step 20: GitHub login (OAuth) + session cookie.
+Step 24b: guests (not signed in) get their own signed cookie, so each visitor
+only sees their own repos; signing in moves a guest's repos into the account.
 
   GET  /api/auth/github/login     -> sends the browser to GitHub's "Authorize DocSync" page
                                      (?next=/repos/3 = where to come back to afterwards)
@@ -8,8 +10,8 @@ DocSync - Step 20: GitHub login (OAuth) + session cookie.
   POST /api/auth/logout           -> sign out (DocSync forgets the token)
   GET  /api/github/repos          -> the signed-in user's repositories (repo picker)
 
-The access token never leaves the backend. The browser only gets a signed cookie
-"<user id>.<signature>" - editing it breaks the signature, so it can't be faked.
+The access token never leaves the backend. The browser only gets signed cookies
+"<user id>.<signature>" - editing one breaks the signature, so it can't be faked.
 """
 import hashlib
 import hmac
@@ -37,6 +39,7 @@ if not SESSION_SECRET:
           "(everyone is signed out when the server restarts)")
 
 SESSION_COOKIE = "docsync_session"
+GUEST_COOKIE = "docsync_guest"
 STATE_COOKIE = "docsync_oauth_state"
 NEXT_COOKIE = "docsync_oauth_next"
 SESSION_DAYS = 30
@@ -45,7 +48,7 @@ DEFAULT_NEXT = "/dashboard"
 router = APIRouter()
 
 
-# ---------- helpers ----------
+# ---------- signing ----------
 def configured() -> bool:
     return bool(CLIENT_ID and CLIENT_SECRET)
 
@@ -54,19 +57,19 @@ def _sign(value: str) -> str:
     return hmac.new(SESSION_SECRET.encode(), value.encode(), hashlib.sha256).hexdigest()
 
 
-def make_session(user_id: int) -> str:
+def _make_cookie(user_id: int, kind: str) -> str:
     value = str(user_id)
-    return f"{value}.{_sign(value)}"
+    return f"{value}.{_sign(kind + ':' + value)}"
 
 
-def read_session(cookie: str | None) -> int | None:
-    """Cookie -> user id, or None if missing / tampered with."""
+def _read_cookie(cookie: str | None, kind: str) -> int | None:
+    """Cookie -> user id, or None if missing / tampered with / the wrong kind."""
     if not cookie or "." not in cookie:
         return None
     value, signature = cookie.rsplit(".", 1)
     if not value.isdigit():
         return None
-    if not hmac.compare_digest(signature.encode(), _sign(value).encode()):
+    if not hmac.compare_digest(signature.encode(), _sign(kind + ":" + value).encode()):
         return None
     return int(value)
 
@@ -78,9 +81,10 @@ def safe_next(path: str | None) -> str:
     return path
 
 
-def current_user(request: Request) -> db.User | None:
-    """The signed-in user for this request (with a GitHub token), or None."""
-    user_id = read_session(request.cookies.get(SESSION_COOKIE))
+# ---------- who is this? (works for normal requests AND WebSockets) ----------
+def current_user(conn) -> db.User | None:
+    """The signed-in GitHub user (with a token), or None."""
+    user_id = _read_cookie(conn.cookies.get(SESSION_COOKIE), "session")
     if user_id is None:
         return None
     with db.get_session() as s:
@@ -90,6 +94,33 @@ def current_user(request: Request) -> db.User | None:
     return user
 
 
+def current_guest(conn) -> db.User | None:
+    """The guest identity stored in this browser, or None."""
+    user_id = _read_cookie(conn.cookies.get(GUEST_COOKIE), "guest")
+    if user_id is None:
+        return None
+    with db.get_session() as s:
+        user = s.get(db.User, user_id)
+    if user is None or not user.login.startswith("guest-"):
+        return None
+    return user
+
+
+def viewer(conn) -> db.User | None:
+    """Whoever is looking: the signed-in user, else this browser's guest, else None."""
+    return current_user(conn) or current_guest(conn)
+
+
+def create_guest() -> db.User:
+    return db.create_guest_user()
+
+
+def set_guest_cookie(response, user: db.User):
+    response.set_cookie(GUEST_COOKIE, _make_cookie(user.id, "guest"),
+                        max_age=SESSION_DAYS * 24 * 3600, httponly=True, samesite="lax")
+
+
+# ---------- helpers ----------
 def user_to_dict(user: db.User) -> dict:
     return {"login": user.login, "name": user.name or user.login, "avatar_url": user.avatar_url}
 
@@ -162,7 +193,16 @@ def github_callback(request: Request, code: str = "", state: str = "", error: st
     print(f"[auth] signed in as {user.login}")
 
     response = _redirect(safe_next(request.cookies.get(NEXT_COOKIE)))
-    response.set_cookie(SESSION_COOKIE, make_session(user.id),
+
+    # Repos documented as a guest in this browser now belong to the account
+    guest = current_guest(request)
+    if guest is not None:
+        moved = db.move_repo_links(guest.id, user.id)
+        if moved:
+            print(f"[auth] moved {moved} guest repo(s) to {user.login}")
+        response.delete_cookie(GUEST_COOKIE)
+
+    response.set_cookie(SESSION_COOKIE, _make_cookie(user.id, "session"),
                         max_age=SESSION_DAYS * 24 * 3600, httponly=True, samesite="lax")
     response.delete_cookie(STATE_COOKIE)
     response.delete_cookie(NEXT_COOKIE)
@@ -176,6 +216,7 @@ def me(request: Request):
         "configured": configured(),
         "signed_in": user is not None,
         "user": user_to_dict(user) if user else None,
+        "guest": user is None and current_guest(request) is not None,
     }
 
 
@@ -195,7 +236,7 @@ def logout(request: Request):
 
 @router.get("/api/github/repos")
 def my_repos(request: Request):
-    """The signed-in user's GitHub repositories, marked if DocSync already documented them."""
+    """The signed-in user's GitHub repositories, marked if they're already in their workspace."""
     user = current_user(request)
     if user is None:
         raise HTTPException(status_code=401, detail="Sign in with GitHub to see your repositories")
@@ -204,7 +245,7 @@ def my_repos(request: Request):
     except github.GitHubError as e:
         raise HTTPException(status_code=e.status, detail=str(e))
 
-    documented = {r.url.lower(): r.id for r in db.list_repos()}
+    documented = {r.url.lower(): r.id for r in db.list_repos_for(user.id)}
     for repo in repos:
         repo["repo_id"] = documented.get(repo["url"].lower())
     return repos

@@ -2,8 +2,9 @@
 DocSync - Step 14: database (SQLite via SQLModel).
 
 Tables:
-  User         - who uses DocSync (a 'local' user + GitHub accounts from Step 20)
+  User         - a GitHub account (Step 20), a browser guest (Step 24b) or the 'local' user
   Repo         - a GitHub repository DocSync documents
+  RepoAccess   - which user has which repo in their workspace (Step 24b: privacy)
   Run          - one execution of the agent pipeline for a repo
   RunLog       - every progress message of a run (shown live in the web UI)
   DocVersion   - the content of each generated document; a new row only when it changes
@@ -11,6 +12,7 @@ Tables:
   PullRequest  - pull requests DocSync opened on GitHub (Step 23)
 """
 import re
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -57,7 +59,7 @@ def now() -> datetime:
 # ---------- tables ----------
 class User(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
-    login: str = Field(index=True, unique=True)
+    login: str = Field(index=True, unique=True)   # GitHub login, "guest-xxxx" or "local"
     name: str = ""
     avatar_url: str = ""
     access_token: str = ""            # GitHub token (Step 20) - never sent to the browser
@@ -68,11 +70,19 @@ class Repo(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     url: str = Field(index=True, unique=True)
     name: str = Field(index=True)     # owner__repo
-    owner_id: Optional[int] = Field(default=None, foreign_key="user.id")
+    owner_id: Optional[int] = Field(default=None, foreign_key="user.id")   # whose token the watcher uses
     last_commit: str = ""
     watch: bool = False               # auto-update docs on new commits (Step 21)
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
+
+
+class RepoAccess(SQLModel, table=True):
+    """This repo is in this user's workspace - they may see and manage it."""
+    id: Optional[int] = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    repo_id: int = Field(foreign_key="repo.id", index=True)
+    created_at: datetime = Field(default_factory=now)
 
 
 class Run(SQLModel, table=True):
@@ -122,9 +132,27 @@ class PullRequest(SQLModel, table=True):
 
 
 # ---------- setup ----------
+def _backfill_access():
+    """One-time upgrade (Step 24b): repos documented before workspaces existed are
+    given to the GitHub account(s) signed in on this machine, so nothing disappears."""
+    with get_session() as s:
+        if s.exec(select(RepoAccess)).first() is not None:
+            return
+        repos = s.exec(select(Repo)).all()
+        users = s.exec(select(User).where(User.access_token != "")).all()
+        if not repos or not users:
+            return
+        for repo in repos:
+            for user in users:
+                s.add(RepoAccess(user_id=user.id, repo_id=repo.id))
+        s.commit()
+        print(f"[db] linked {len(repos)} existing repo(s) to {', '.join(u.login for u in users)}")
+
+
 def init_db():
     """Create the tables if they don't exist yet (new tables are added to an existing DB)."""
     SQLModel.metadata.create_all(engine)
+    _backfill_access()
 
 
 def get_session() -> Session:
@@ -132,7 +160,7 @@ def get_session() -> Session:
     return Session(engine, expire_on_commit=False)
 
 
-# ---------- users + repos ----------
+# ---------- users ----------
 def get_or_create_user(login: str = "local", name: str = "Local user") -> User:
     with get_session() as s:
         user = s.exec(select(User).where(User.login == login)).first()
@@ -144,6 +172,17 @@ def get_or_create_user(login: str = "local", name: str = "Local user") -> User:
         return user
 
 
+def create_guest_user() -> User:
+    """A visitor who isn't signed in - identified by a signed browser cookie."""
+    with get_session() as s:
+        user = User(login=f"guest-{secrets.token_hex(6)}", name="Guest")
+        s.add(user)
+        s.commit()
+        s.refresh(user)
+        return user
+
+
+# ---------- repos ----------
 def get_or_create_repo(url: str, name: str, owner_id: int | None = None) -> Repo:
     with get_session() as s:
         repo = s.exec(select(Repo).where(Repo.url == url)).first()
@@ -171,9 +210,58 @@ def get_repo(repo_id: int) -> Repo | None:
         return s.get(Repo, repo_id)
 
 
+def get_repo_by_url(url: str) -> Repo | None:
+    with get_session() as s:
+        return s.exec(select(Repo).where(Repo.url == url)).first()
+
+
 def list_repos() -> list[Repo]:
+    """ALL repos (internal use only - the API lists per user with list_repos_for)."""
     with get_session() as s:
         return list(s.exec(select(Repo).order_by(Repo.updated_at.desc())))
+
+
+# ---------- workspaces (Step 24b) ----------
+def link_repo(user_id: int, repo_id: int):
+    """Put a repo in a user's workspace (does nothing if it's already there)."""
+    with get_session() as s:
+        exists = s.exec(select(RepoAccess).where(RepoAccess.user_id == user_id,
+                                                 RepoAccess.repo_id == repo_id)).first()
+        if exists is None:
+            s.add(RepoAccess(user_id=user_id, repo_id=repo_id))
+            s.commit()
+
+
+def is_linked(user_id: int, repo_id: int) -> bool:
+    with get_session() as s:
+        return s.exec(select(RepoAccess).where(RepoAccess.user_id == user_id,
+                                               RepoAccess.repo_id == repo_id)).first() is not None
+
+
+def list_repos_for(user_id: int) -> list[Repo]:
+    """The repos in one user's workspace, most recently updated first."""
+    with get_session() as s:
+        query = (select(Repo)
+                 .join(RepoAccess, RepoAccess.repo_id == Repo.id)
+                 .where(RepoAccess.user_id == user_id)
+                 .order_by(Repo.updated_at.desc()))
+        return list(s.exec(query))
+
+
+def move_repo_links(from_user_id: int, to_user_id: int) -> int:
+    """A guest signed in: move their repos into their GitHub account. Returns how many."""
+    moved = 0
+    with get_session() as s:
+        links = s.exec(select(RepoAccess).where(RepoAccess.user_id == from_user_id)).all()
+        for link in links:
+            already = s.exec(select(RepoAccess).where(RepoAccess.user_id == to_user_id,
+                                                      RepoAccess.repo_id == link.repo_id)).first()
+            if already is None:
+                s.add(RepoAccess(user_id=to_user_id, repo_id=link.repo_id))
+                moved += 1
+            s.delete(link)
+        s.commit()
+    return moved
 
 
 # ---------- runs + logs ----------

@@ -5,6 +5,7 @@ DocSync - Step 20: talking to GitHub.
   - git_auth() / git_env(): let git reach PRIVATE repos with the user's token,
     without ever putting the token in a URL, a log line or .git/config
   - Step 23: create_pull_request() - one commit + branch + PR, all through the API
+  - Step 24b: calls without a token (guests checking a public repo)
 """
 import base64
 import os
@@ -25,13 +26,15 @@ class GitHubError(Exception):
         self.status = status
 
 
-def _headers(token: str) -> dict:
-    return {
+def _headers(token: str | None) -> dict:
+    headers = {
         "Accept": "application/vnd.github+json",
-        "Authorization": f"Bearer {token}",
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "DocSync",
     }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 def exchange_code(client_id: str, client_secret: str, code: str, redirect_uri: str) -> str:
@@ -56,9 +59,10 @@ def exchange_code(client_id: str, client_secret: str, code: str, redirect_uri: s
     return data["access_token"]
 
 
-def api_request(token: str, method: str, path: str, payload: dict | None = None,
+def api_request(token: str | None, method: str, path: str, payload: dict | None = None,
                 params: dict | None = None):
-    """Call the GitHub REST API with the user's token. Raises GitHubError with GitHub's message."""
+    """Call the GitHub REST API (with the user's token, or anonymously if token is None).
+    Raises GitHubError with GitHub's own message."""
     try:
         response = httpx.request(method, API + path, headers=_headers(token), json=payload,
                                  params=params, timeout=TIMEOUT)
@@ -83,7 +87,7 @@ def api_request(token: str, method: str, path: str, payload: dict | None = None,
     return response.json() if response.content else {}
 
 
-def get(token: str, path: str, params: dict | None = None):
+def get(token: str | None, path: str, params: dict | None = None):
     return api_request(token, "GET", path, params=params)
 
 
@@ -124,9 +128,10 @@ def list_repos(token: str, max_pages: int = 3) -> list[dict]:
     ]
 
 
-# ---------- pull requests (Step 23) ----------
-def repo_info(token: str, owner: str, name: str) -> dict:
-    """Default branch, private?, and what YOU may do (permissions.push)."""
+# ---------- repositories + pull requests ----------
+def repo_info(token: str | None, owner: str, name: str) -> dict:
+    """Default branch, private?, and what you may do (permissions.push).
+    Without a token only public repos are visible - private ones answer 404."""
     return get(token, f"/repos/{owner}/{name}")
 
 

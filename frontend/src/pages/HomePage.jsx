@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, GITHUB_LOGIN_URL } from "../api.js";
+import { api, loginUrl } from "../api.js";
 import { useAuth } from "../useAuth.js";
 import StatusBadge from "../components/StatusBadge.jsx";
 import ScoreBadge from "../components/ScoreBadge.jsx";
 import RepoPicker from "../components/RepoPicker.jsx";
+import WelcomeCard from "../components/WelcomeCard.jsx";
 import { timeAgo, shortCommit } from "../utils.js";
 
 const STEPS = [
@@ -14,6 +15,7 @@ const STEPS = [
   ["04", "Verify & fix", "A verifier checks every doc against the code and sends mistakes back."],
 ];
 
+// The dashboard (/dashboard): start a run, your GitHub repos, your documented repos.
 export default function HomePage() {
   const navigate = useNavigate();
   const auth = useAuth();
@@ -25,16 +27,16 @@ export default function HomePage() {
   const [repos, setRepos] = useState(null);
   const [loadError, setLoadError] = useState("");
 
-  const loginError = searchParams.get("login_error");   // set by the backend if sign-in failed
+  const loginError = searchParams.get("login_error");   // older sign-in errors land here
   const signedIn = Boolean(auth?.signed_in);
 
-  // Load the list of documented repos when the page opens
+  // Load YOUR documented repos (signed-in account, or this browser's guest)
   useEffect(() => {
     api
       .listRepos()
       .then(setRepos)
       .catch((e) => setLoadError(e.message));
-  }, []);
+  }, [signedIn]);
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -56,6 +58,16 @@ export default function HomePage() {
   let hint = "Public repositories only - GitHub login is not set up";
   if (signedIn) hint = `Signed in as ${auth.user.login} - private repositories work too`;
   else if (auth?.configured) hint = null; // shown below with a sign-in link
+
+  const listTitle = signedIn ? (
+    <>
+      Your documented <span className="accent">repositories</span>
+    </>
+  ) : (
+    <>
+      Documented in <span className="accent">this browser</span>
+    </>
+  );
 
   return (
     <>
@@ -106,7 +118,7 @@ export default function HomePage() {
         <div className="form-hint">
           {hint ?? (
             <>
-              Public repositories work as is - <a href={GITHUB_LOGIN_URL}>sign in with GitHub</a> for
+              Public repositories work as is - <a href={loginUrl("/dashboard")}>sign in with GitHub</a> for
               private ones
             </>
           )}
@@ -127,17 +139,15 @@ export default function HomePage() {
       </section>
 
       <div className="section-title">
-        <h2>
-          Documented <span className="accent">repositories</span>
-        </h2>
-        {repos && <span className="muted">{repos.length} total</span>}
+        <h2>{listTitle}</h2>
+        {repos && repos.length > 0 && <span className="muted">{repos.length} total</span>}
       </div>
 
       {loadError && <div className="error-box">Could not load repositories: {loadError}</div>}
       {!repos && !loadError && <p className="muted">Loading...</p>}
-      {repos && repos.length === 0 && (
-        <div className="empty">No repositories yet - paste a GitHub URL above to start.</div>
-      )}
+
+      {/* First visit: nothing documented yet */}
+      {repos && repos.length === 0 && <WelcomeCard />}
 
       {repos && repos.length > 0 && (
         <div className="grid">

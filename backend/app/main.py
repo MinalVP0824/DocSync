@@ -5,6 +5,7 @@ Step 20:  GitHub login (routes in auth.py); runs use the signed-in user's token.
 Step 21:  commit watcher - auto-update on/off, "Check now".
 Step 22:  update history + document diffs (Changes tab).
 Step 23:  open a pull request with the docs.
+Step 24b: workspaces - every visitor only sees the repos THEY documented.
 
 Start the server (from the backend folder, venv active):
     uvicorn app.main:app --reload --reload-dir app --port 8000
@@ -17,7 +18,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -72,7 +73,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title=f"{config.APP_NAME} API", version="0.7.0", lifespan=lifespan)
+app = FastAPI(title=f"{config.APP_NAME} API", version="0.8.0", lifespan=lifespan)
 
 # Allow the React dev server (Vite, Step 17) to call this API from the browser
 app.add_middleware(
@@ -85,6 +86,55 @@ app.add_middleware(
 
 # GitHub login + "your repositories" (Step 20)
 app.include_router(auth.router)
+
+
+# ---------- who may see what (Step 24b) ----------
+def visible_repo(conn, repo_id: int) -> db.Repo:
+    """The repo, if it's in this visitor's workspace. Otherwise 404 - we don't even
+    reveal that it exists."""
+    repo = db.get_repo(repo_id)
+    viewer = auth.viewer(conn)
+    if repo is None or viewer is None or not db.is_linked(viewer.id, repo.id):
+        raise HTTPException(status_code=404, detail="Repo not found")
+    return repo
+
+
+def visible_run(conn, run_id: int) -> db.Run:
+    run = db.get_run(run_id)
+    viewer = auth.viewer(conn)
+    if run is None or viewer is None or not db.is_linked(viewer.id, run.repo_id):
+        raise HTTPException(status_code=404, detail="Run not found")
+    return run
+
+
+def visible_doc(conn, version_id: int) -> db.DocVersion:
+    with db.get_session() as s:
+        doc = s.get(db.DocVersion, version_id)
+    viewer = auth.viewer(conn)
+    if doc is None or viewer is None or not db.is_linked(viewer.id, doc.repo_id):
+        raise HTTPException(status_code=404, detail="Document version not found")
+    return doc
+
+
+def check_github_access(url: str, user: db.User | None, existing: db.Repo | None):
+    """Before a repo enters someone's workspace, ask GitHub whether they can see it.
+    Without this, anyone could add the URL of YOUR private repo and read its docs."""
+    owner, name = url.rstrip("/").split("/")[-2:]
+    try:
+        github.repo_info(user.access_token if user else None, owner, name)
+    except github.GitHubError as e:
+        if e.status == 404:
+            if user is None:
+                detail = ("Repository not found on GitHub. If it's private, "
+                          "sign in with GitHub first.")
+            else:
+                detail = "Repository not found, or your GitHub account can't access it."
+            raise HTTPException(status_code=404, detail=detail)
+        if existing is not None:
+            # Someone already documented it - we must not hand out its docs unchecked
+            raise HTTPException(status_code=503, detail=f"Couldn't check your access on GitHub "
+                                f"right now ({e}). Please try again in a minute.")
+        # A brand-new repo: the clone itself will prove access, so let it through
 
 
 # ---------- converting database rows to JSON ----------
@@ -180,29 +230,41 @@ class RunRequest(BaseModel):
 
 
 @app.post("/api/runs", status_code=202)
-def start_run(body: RunRequest, request: Request):
-    """Queue DocSync for a GitHub repo. Returns immediately with the run id.
-    If you're signed in with GitHub, your token is used (private repos work)."""
+def start_run(body: RunRequest, request: Request, response: Response):
+    """Queue DocSync for a GitHub repo and put the repo in your workspace.
+    Signed in: your token is used (private repos work). Not signed in: you get a
+    guest cookie, so the repo shows up in YOUR list in this browser."""
     user = auth.current_user(request)
+    visitor = user or auth.current_guest(request)
     try:
-        run = jobs.submit(body.url, limit=body.limit, github_user=user)
+        url = jobs.normalize_url(body.url)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+    existing = db.get_repo_by_url(url)
+    already_mine = visitor is not None and existing is not None and db.is_linked(visitor.id, existing.id)
+    if not already_mine:
+        check_github_access(url, user, existing)
+
+    if visitor is None:                              # first run in this browser
+        visitor = auth.create_guest()
+        auth.set_guest_cookie(response, visitor)
+
+    run = jobs.submit(url, limit=body.limit, github_user=user)
+    db.link_repo(visitor.id, run.repo_id)
     return run_to_dict(run)
 
 
 @app.get("/api/runs/{run_id}")
-def get_run(run_id: int):
-    run = db.get_run(run_id)
-    if run is None:
-        raise HTTPException(status_code=404, detail="Run not found")
-    return run_to_dict(run, full=True)
+def get_run(run_id: int, request: Request):
+    return run_to_dict(visible_run(request, run_id), full=True)
 
 
 @app.post("/api/runs/{run_id}/cancel")
-def stop_run(run_id: int):
+def stop_run(run_id: int, request: Request):
     """Stop a run. A waiting run is cancelled at once; a running one stops after its
     current step. 'cancel' in the reply is 'cancelled', 'stopping' or the old status."""
+    visible_run(request, run_id)
     try:
         result = jobs.cancel_run(run_id)
     except LookupError:
@@ -211,10 +273,9 @@ def stop_run(run_id: int):
 
 
 @app.get("/api/runs/{run_id}/logs")
-def get_run_logs(run_id: int, after: int = 0):
+def get_run_logs(run_id: int, request: Request, after: int = 0):
     """Log lines of a run. Pass ?after=<last id you have> to get only new lines."""
-    if db.get_run(run_id) is None:
-        raise HTTPException(status_code=404, detail="Run not found")
+    visible_run(request, run_id)
     agent = None
     lines = []
     for line in db.get_logs(run_id, after_id=after):
@@ -225,9 +286,13 @@ def get_run_logs(run_id: int, after: int = 0):
 
 
 @app.get("/api/repos")
-def list_repos():
+def list_repos(request: Request):
+    """YOUR documented repositories (signed-in account, or this browser's guest)."""
+    visitor = auth.viewer(request)
+    if visitor is None:
+        return []
     result = []
-    for repo in db.list_repos():
+    for repo in db.list_repos_for(visitor.id):
         runs = db.list_runs(repo.id, limit=1)
         result.append({**repo_to_dict(repo),
                        "latest_run": run_to_dict(runs[0]) if runs else None})
@@ -235,10 +300,8 @@ def list_repos():
 
 
 @app.get("/api/repos/{repo_id}")
-def get_repo(repo_id: int):
-    repo = db.get_repo(repo_id)
-    if repo is None:
-        raise HTTPException(status_code=404, detail="Repo not found")
+def get_repo(repo_id: int, request: Request):
+    repo = visible_repo(request, repo_id)
     docs = db.latest_docs(repo_id)
     return {
         **repo_to_dict(repo),
@@ -257,36 +320,30 @@ class WatchRequest(BaseModel):
 def set_watch(repo_id: int, body: WatchRequest, request: Request):
     """Turn auto-update on/off. Turning it on while signed in lets the watcher
     use your GitHub token (needed for private repos)."""
+    visible_repo(request, repo_id)
     repo = watcher.set_watch(repo_id, body.watch, auth.current_user(request))
-    if repo is None:
-        raise HTTPException(status_code=404, detail="Repo not found")
     return {**repo_to_dict(repo), "watch_status": watcher.status_of(repo_id)}
 
 
 @app.post("/api/repos/{repo_id}/check")
-def check_now(repo_id: int):
+def check_now(repo_id: int, request: Request):
     """'Check now': look for a new commit right away; starts a run if there is one."""
-    try:
-        return watcher.check_repo(repo_id, reason="manual")
-    except LookupError:
-        raise HTTPException(status_code=404, detail="Repo not found")
+    visible_repo(request, repo_id)
+    return watcher.check_repo(repo_id, reason="manual")
 
 
 @app.get("/api/repos/{repo_id}/changes")
-def get_changes(repo_id: int, limit: int = 20):
+def get_changes(repo_id: int, request: Request, limit: int = 20):
     """Update history: per finished run, what the update agent decided and which
     documents changed (+added / -removed lines)."""
-    if db.get_repo(repo_id) is None:
-        raise HTTPException(status_code=404, detail="Repo not found")
+    visible_repo(request, repo_id)
     return changes.repo_changes(repo_id, limit=limit)
 
 
 @app.get("/api/repos/{repo_id}/pr-target")
 def get_pr_target(repo_id: int, request: Request):
     """For the Create PR dialog: signed in? default branch? can you push?"""
-    repo = db.get_repo(repo_id)
-    if repo is None:
-        raise HTTPException(status_code=404, detail="Repo not found")
+    repo = visible_repo(request, repo_id)
     return publisher.pr_target(repo, auth.current_user(request))
 
 
@@ -298,6 +355,7 @@ class PullRequestRequest(BaseModel):
 @app.post("/api/repos/{repo_id}/pull-request", status_code=201)
 def create_pull_request(repo_id: int, body: PullRequestRequest, request: Request):
     """Open a pull request on GitHub that adds the chosen documents to the repo."""
+    visible_repo(request, repo_id)
     user = auth.current_user(request)
     if user is None:
         raise HTTPException(status_code=401, detail="Sign in with GitHub to open a pull request")
@@ -313,37 +371,31 @@ def create_pull_request(repo_id: int, body: PullRequestRequest, request: Request
 
 
 @app.get("/api/repos/{repo_id}/docs")
-def get_repo_docs(repo_id: int):
+def get_repo_docs(repo_id: int, request: Request):
     """Latest content of every document of this repo."""
-    if db.get_repo(repo_id) is None:
-        raise HTTPException(status_code=404, detail="Repo not found")
+    visible_repo(request, repo_id)
     return {doc_type: doc_to_dict(d) for doc_type, d in db.latest_docs(repo_id).items()}
 
 
 @app.get("/api/repos/{repo_id}/docs/{doc_type}/history")
-def get_doc_history(repo_id: int, doc_type: str):
+def get_doc_history(repo_id: int, doc_type: str, request: Request):
     """All versions of one document (newest first), without content."""
+    visible_repo(request, repo_id)
     if doc_type not in db.DOC_FILES:
         raise HTTPException(status_code=404, detail=f"Unknown document type: {doc_type}")
     return [doc_to_dict(d, with_content=False) for d in db.doc_history(repo_id, doc_type)]
 
 
 @app.get("/api/docs/{version_id}")
-def get_doc_version(version_id: int):
-    with db.get_session() as s:
-        doc = s.get(db.DocVersion, version_id)
-    if doc is None:
-        raise HTTPException(status_code=404, detail="Document version not found")
-    return doc_to_dict(doc)
+def get_doc_version(version_id: int, request: Request):
+    return doc_to_dict(visible_doc(request, version_id))
 
 
 @app.get("/api/docs/{version_id}/diff")
-def get_doc_diff(version_id: int):
+def get_doc_diff(version_id: int, request: Request):
     """This version of a document compared with its previous version."""
-    result = changes.diff_for_version(version_id)
-    if result is None:
-        raise HTTPException(status_code=404, detail="Document version not found")
-    return result
+    visible_doc(request, version_id)
+    return changes.diff_for_version(version_id)
 
 
 # ---------- live logs (WebSocket) ----------
@@ -354,7 +406,10 @@ async def run_stream(websocket: WebSocket, run_id: int):
     await websocket.accept()
 
     run = await asyncio.to_thread(db.get_run, run_id)
-    if run is None:
+    visitor = await asyncio.to_thread(auth.viewer, websocket)
+    allowed = (run is not None and visitor is not None
+               and await asyncio.to_thread(db.is_linked, visitor.id, run.repo_id))
+    if not allowed:
         await websocket.send_json({"type": "error", "message": "Run not found"})
         await websocket.close()
         return
